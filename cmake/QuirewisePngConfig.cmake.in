@@ -1,7 +1,8 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(QuirewiseDeflate CONFIG)
+find_dependency(QuirewiseTypes CONFIG)
+
 include("${CMAKE_CURRENT_LIST_DIR}/QuirewisePngTargets.cmake")
 
 check_required_components(QuirewisePng)
