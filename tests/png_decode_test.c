@@ -72,12 +72,12 @@ int main(void)
         pixels[index * 3u + 1u] = (uint8_t)(index * 13u);
         pixels[index * 3u + 2u] = (uint8_t)(index * 29u);
     }
-    if (!qwpng_encode_rgb8(pixels, WIDTH, HEIGHT, buffer,
-                                sizeof(buffer), &png_size)) {
+    if (qwpng_encode_rgb8(pixels, WIDTH, HEIGHT, buffer,
+                                sizeof(buffer), &png_size) != QW_STATUS_OK) {
         fputs("png: encode failed\n", stderr);
         return 1;
     }
-    if (!qwpng_decode_rgb8(buffer, png_size, &decoded, &width, &height)) {
+    if (qwpng_decode_rgb8(buffer, png_size, &decoded, &width, &height) != QW_STATUS_OK) {
         fputs("png: decode failed\n", stderr);
         return 1;
     }
@@ -89,14 +89,14 @@ int main(void)
     }
     free(decoded);
     if (qwpng_decode_rgb8(buffer, png_size / 2u, &decoded, &width,
-                               &height)) {
+                               &height) == QW_STATUS_OK) {
         free(decoded);
         fputs("png: truncated stream accepted\n", stderr);
         return 1;
     }
     /* Adam7 interlaced stream produced by ImageMagick. */
-    if (!qwpng_decode_rgb8(interlaced_png, sizeof(interlaced_png),
-                                &decoded, &width, &height)) {
+    if (qwpng_decode_rgb8(interlaced_png, sizeof(interlaced_png),
+                                &decoded, &width, &height) != QW_STATUS_OK) {
         fputs("png: interlaced decode failed\n", stderr);
         return 1;
     }

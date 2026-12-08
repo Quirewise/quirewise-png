@@ -104,7 +104,7 @@ int main(void) {
         memcpy(rgb_rows + i * 13u + 1u, rgb + i * 12u, 12u);
     }
 
-    if (!qwpng_encode_gray8(gray, 4u, 2u, out, sizeof(out), &out_size)) {
+    if (qwpng_encode_gray8(gray, 4u, 2u, out, sizeof(out), &out_size) != QW_STATUS_OK) {
         return fail("gray encode");
     }
     if (check_png("gray signature", out, out_size, 4u, 2u, 0u, gray_rows,
@@ -112,7 +112,7 @@ int main(void) {
         return 1;
     }
 
-    if (!qwpng_encode_rgb8(rgb, 4u, 2u, out, sizeof(out), &out_size)) {
+    if (qwpng_encode_rgb8(rgb, 4u, 2u, out, sizeof(out), &out_size) != QW_STATUS_OK) {
         return fail("rgb encode");
     }
     if (check_png("rgb signature", out, out_size, 4u, 2u, 2u, rgb_rows,

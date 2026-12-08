@@ -16,6 +16,8 @@
  * tRNS and palette handling, into a newly allocated RGB24 buffer.
  */
 
+#include "quirewise/types/status.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,12 +36,12 @@ size_t qwpng_rgb8_bound(uint32_t width, uint32_t height);
 
 /* Encodes width*height gray samples (row-major, no padding) as a PNG.
  * Returns 1 on success and writes the byte length through out_size. */
-int qwpng_encode_gray8(const uint8_t *pixels, uint32_t width, uint32_t height,
+QwStatus qwpng_encode_gray8(const uint8_t *pixels, uint32_t width, uint32_t height,
                        uint8_t *out, size_t out_capacity, size_t *out_size);
 
 /* Encodes width*height RGB triples (row-major, no padding) as a PNG.
  * Returns 1 on success and writes the byte length through out_size. */
-int qwpng_encode_rgb8(const uint8_t *pixels, uint32_t width, uint32_t height,
+QwStatus qwpng_encode_rgb8(const uint8_t *pixels, uint32_t width, uint32_t height,
                       uint8_t *out, size_t out_capacity, size_t *out_size);
 
 /*
@@ -48,7 +50,7 @@ int qwpng_encode_rgb8(const uint8_t *pixels, uint32_t width, uint32_t height,
  * released with qwpng_free(); the dimension pointers may be NULL.
  * Returns 1 on success, 0 on malformed or unsupported input.
  */
-int qwpng_decode_rgb8(const uint8_t *data, size_t size, uint8_t **out_pixels,
+QwStatus qwpng_decode_rgb8(const uint8_t *data, size_t size, uint8_t **out_pixels,
                       uint32_t *out_width, uint32_t *out_height);
 
 /* Releases a buffer returned by qwpng_decode_rgb8. NULL is accepted. */

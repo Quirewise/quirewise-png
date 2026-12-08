@@ -131,7 +131,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "pngcmd: cannot read %s\n", argv[2]);
             return PNG_EXIT_IO;
         }
-        if (!qwpng_decode_rgb8(data, size, &pixels, &width, &height)) {
+        if (qwpng_decode_rgb8(data, size, &pixels, &width, &height) != QW_STATUS_OK) {
             free(data);
             fprintf(stderr, "pngcmd: cannot decode %s\n", argv[2]);
             return PNG_EXIT_FORMAT;
@@ -191,14 +191,14 @@ int main(int argc, char **argv) {
             return PNG_EXIT_RESOURCE;
         }
         if (gray) {
-            if (!qwpng_encode_gray8(data + offset, width, height, encoded,
-                                    capacity, &encoded_size)) {
+            if (qwpng_encode_gray8(data + offset, width, height, encoded,
+                                    capacity, &encoded_size) != QW_STATUS_OK) {
                 free(encoded);
                 free(data);
                 return PNG_EXIT_FORMAT;
             }
-        } else if (!qwpng_encode_rgb8(data + offset, width, height, encoded,
-                                      capacity, &encoded_size)) {
+        } else if (qwpng_encode_rgb8(data + offset, width, height, encoded,
+                                      capacity, &encoded_size) != QW_STATUS_OK) {
             free(encoded);
             free(data);
             return PNG_EXIT_FORMAT;

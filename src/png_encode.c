@@ -160,16 +160,20 @@ static int qw_png_encode(const uint8_t *pixels, uint32_t width,
     return 1;
 }
 
-int qwpng_encode_gray8(const uint8_t *pixels, uint32_t width,
+QwStatus qwpng_encode_gray8(const uint8_t *pixels, uint32_t width,
                             uint32_t height, uint8_t *out,
                             size_t out_capacity, size_t *out_size) {
     return qw_png_encode(pixels, width, height, 1u, 0u, out, out_capacity,
-                         out_size);
+                         out_size)
+               ? QW_STATUS_OK
+               : QW_STATUS_ERR_FORMAT;
 }
 
-int qwpng_encode_rgb8(const uint8_t *pixels, uint32_t width,
+QwStatus qwpng_encode_rgb8(const uint8_t *pixels, uint32_t width,
                            uint32_t height, uint8_t *out,
                            size_t out_capacity, size_t *out_size) {
     return qw_png_encode(pixels, width, height, 3u, 2u, out, out_capacity,
-                         out_size);
+                         out_size)
+               ? QW_STATUS_OK
+               : QW_STATUS_ERR_FORMAT;
 }

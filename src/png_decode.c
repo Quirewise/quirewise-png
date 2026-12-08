@@ -126,7 +126,7 @@ static void png_store_pixel(uint8_t *pixels, size_t index, unsigned red,
     pixels[index * 3u + 2u] = (uint8_t)blue;
 }
 
-int qwpng_decode_rgb8(const uint8_t *data, size_t size,
+QwStatus qwpng_decode_rgb8(const uint8_t *data, size_t size,
                            uint8_t **out_pixels, uint32_t *out_width,
                            uint32_t *out_height) {
     static const uint8_t signature[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au,
@@ -149,7 +149,7 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
     if (data == NULL || out_pixels == NULL || out_width == NULL ||
         out_height == NULL || size < 8u ||
         memcmp(data, signature, sizeof(signature)) != 0) {
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     memset(palette, 0, sizeof(palette));
     width = height = 0u;
@@ -162,7 +162,7 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
         const uint8_t *chunk = data + position + 8u;
         if (position + 12u + length > size) {
             free(idat);
-            return 0;
+            return QW_STATUS_ERR_FORMAT;
         }
         if (memcmp(type, "IHDR", 4u) == 0 && length >= 13u) {
             width = png_read_u32(chunk);
@@ -185,7 +185,7 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
             uint8_t *grown = (uint8_t *)realloc(idat, idat_size + length);
             if (grown == NULL) {
                 free(idat);
-                return 0;
+                return QW_STATUS_ERR_FORMAT;
             }
             idat = grown;
             memcpy(idat + idat_size, chunk, length);
@@ -198,20 +198,20 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
     if (width == 0u || height == 0u || width > PNG_MAX_DIMENSION ||
         height > PNG_MAX_DIMENSION) {
         free(idat);
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     if (interlace != 0 && interlace != 1) {
         free(idat);
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     channels = png_channels(color_type);
     if (channels == 0 || !png_bit_depth_valid(color_type, bit_depth)) {
         free(idat);
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     if (color_type == 3 && palette_entries == 0) {
         free(idat);
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     {
             size_t expected = 0u;
@@ -247,19 +247,19 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
         raw = (uint8_t *)malloc(expected ? expected : 1u);
         if (raw == NULL) {
             free(idat);
-            return 0;
+            return QW_STATUS_ERR_FORMAT;
         }
         if (qwdeflate_inflate_zlib(idat, idat_size, raw, expected) != QW_STATUS_OK) {
             free(raw);
             free(idat);
-            return 0;
+            return QW_STATUS_ERR_FORMAT;
         }
     }
     free(idat);
     pixels = (uint8_t *)malloc((size_t)width * (size_t)height * 3u);
     if (pixels == NULL) {
         free(raw);
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     memset(pixels, 0, (size_t)width * (size_t)height * 3u);
     {
@@ -304,7 +304,7 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
             if (!png_unfilter(raw + cursor, row_bytes, pass_height, bpp)) {
                 free(raw);
                 free(pixels);
-                return 0;
+                return QW_STATUS_ERR_FORMAT;
             }
             {
                 size_t row;
@@ -367,5 +367,5 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
     *out_pixels = pixels;
     *out_width = width;
     *out_height = height;
-    return 1;
+    return QW_STATUS_OK;
 }
