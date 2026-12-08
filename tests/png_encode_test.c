@@ -64,13 +64,13 @@ static int check_png(const char *label, const unsigned char *png,
     {
         const unsigned char *idat = NULL;
         size_t idat_size = 0;
-        QwDeflateInflateStatus status;
+        QwStatus status;
         if (!find_idat(png, png_size, &idat, &idat_size)) {
             return fail("IDAT chunk");
         }
         status = qwdeflate_inflate_zlib_bounded(
             idat, idat_size, decoded, sizeof(decoded), &decoded_size);
-        if (status != QWDEFLATE_INFLATE_OK) {
+        if (status != QW_STATUS_OK) {
             return fail("IDAT inflate");
         }
     }

@@ -130,8 +130,8 @@ static int qw_png_encode(const uint8_t *pixels, uint32_t width,
     zlib_capacity = qwdeflate_zlib_bound(raw_size);
     compressed = (uint8_t *)malloc(zlib_capacity);
     if (compressed == NULL ||
-        !qwdeflate_deflate_zlib(raw, raw_size, compressed,
-                                         zlib_capacity, &zlib_size)) {
+        qwdeflate_deflate_zlib(raw, raw_size, compressed,
+                              zlib_capacity, &zlib_size) != QW_STATUS_OK) {
         free(raw);
         free(compressed);
         return 0;

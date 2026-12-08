@@ -26,6 +26,14 @@ if(NOT TARGET Quirewise::Deflate)
     endif()
 endif()
 
+if(NOT TARGET Quirewise::Types)
+    if(QUIREWISE_TYPES_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_TYPES_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-types")
+    else()
+        find_package(QuirewiseTypes CONFIG REQUIRED)
+    endif()
+endif()
+
 add_library(quirewise_png ${QW_LIBRARY_TYPE} src/png_encode.c src/png_decode.c)
 add_library(Quirewise::Png ALIAS quirewise_png)
 set_target_properties(quirewise_png PROPERTIES
@@ -34,6 +42,7 @@ set_target_properties(quirewise_png PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     C_STANDARD 11
     C_STANDARD_REQUIRED ON)
+target_link_libraries(quirewise_png PUBLIC Quirewise::Types)
 target_compile_features(quirewise_png PUBLIC c_std_11)
 target_include_directories(quirewise_png
     PUBLIC

@@ -249,7 +249,7 @@ int qwpng_decode_rgb8(const uint8_t *data, size_t size,
             free(idat);
             return 0;
         }
-        if (!qwdeflate_inflate_zlib(idat, idat_size, raw, expected)) {
+        if (qwdeflate_inflate_zlib(idat, idat_size, raw, expected) != QW_STATUS_OK) {
             free(raw);
             free(idat);
             return 0;
