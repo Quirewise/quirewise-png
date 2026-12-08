@@ -1,0 +1,110 @@
+name: zig-release
+
+# Cross-compiles the pngcmd command line tool with Zig for the published
+# targets. The Deflate sources are compiled in from the sibling repository, so
+# the published tool is a single static binary.
+# A `v*` tag also creates a GitHub Release with the zips attached.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  ZIG_VERSION: "0.17.1"
+  DEFLATE_REPO: https://github.com/Quirewise/quirewise-deflate.git
+
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux-musl
+            name: linux-x64
+            ext: ""
+          - target: aarch64-linux-musl
+            name: linux-arm64
+            ext: ""
+          - target: arm-linux-musleabihf
+            name: linux-armv7
+            ext: ""
+          - target: riscv64-linux-musl
+            name: linux-riscv64
+            ext: ""
+          - target: x86_64-windows-gnu
+            name: win-x64
+            ext: .exe
+          - target: aarch64-windows-gnu
+            name: win-arm64
+            ext: .exe
+          - target: x86_64-macos
+            name: macos-x64
+            ext: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the Deflate sibling sources
+        run: git clone --depth 1 "$DEFLATE_REPO" workspace/quirewise-deflate
+
+      - name: Install Zig
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+            -o zig.tar.xz
+          tar -xJf zig.tar.xz
+          echo "$PWD/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          zig cc -target ${{ matrix.target }} -O2 -std=c11 \
+            -Iinclude -Isrc -Iworkspace/quirewise-deflate/include \
+            src/png_encode.c src/png_decode.c tools/pngtool.c \
+            workspace/quirewise-deflate/src/inflate.c \
+            workspace/quirewise-deflate/src/deflate_encode.c \
+            workspace/quirewise-deflate/src/zlib_stored.c \
+            workspace/quirewise-deflate/src/checksum.c \
+            -o "pngcmd${{ matrix.ext }}"
+          mkdir -p out
+          cp "pngcmd${{ matrix.ext }}" out/
+          cp LICENSE README.md out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pngcmd-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: cli
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          for dir in artifacts/pngcmd-*; do
+            platform="${dir#artifacts/pngcmd-}"
+            (cd "$dir" && zip -9 -r "../../dist/pngcmd-${version}-${platform}.zip" .)
+          done
+          (cd dist && sha256sum *.zip > SHA256SUMS)
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS
