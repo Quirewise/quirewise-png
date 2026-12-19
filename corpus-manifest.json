@@ -1,0 +1,153 @@
+{
+ "schema_version": "1.0",
+ "description": "Quirewise corpus owned by quirewise-png.",
+ "entries": [
+  {
+   "id": "image-png-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "b0983445ac87b3111b1b5b05805bdefece0ebfa2958b21a7c7de47bdb021bdb3",
+   "size": 81,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "v0.4 image provider: 4x3 RGB PNG",
+   "path": "tests/data/ci/image/test4x3.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "jpg",
+     "docx"
+    ]
+   }
+  },
+  {
+   "id": "png-rgb16-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "a2fd986cb1a713a4f0f1c7e609a62c3c762a8809633031cf47cff67538b4afce",
+   "size": 2297,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "image provider: 24x16 16-bit RGB PNG (PDF writer embedding)",
+   "path": "tests/data/ci/image/png_rgb16_24x16.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "pdf"
+    ]
+   }
+  },
+  {
+   "id": "png-gray4-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "dce4ec9a1eca44172471f774ad03026162f2f245cb913501fe3d8397c78c2558",
+   "size": 299,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "image provider: 24x16 4-bit grayscale PNG (PDF writer embedding)",
+   "path": "tests/data/ci/image/png_gray4_24x16.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "pdf"
+    ]
+   }
+  },
+  {
+   "id": "png-gray-alpha-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "8f95b24807afc43f66477b08eca66e061e08220f9d7c0a38747a18f92284da5b",
+   "size": 265,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "image provider: 24x16 8-bit gray+alpha PNG",
+   "path": "tests/data/ci/image/png_gray_alpha_24x16.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "pdf"
+    ]
+   }
+  },
+  {
+   "id": "png-interlaced-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "25ae98bfba4f7dbdd0a3da789508fb2336daeec6f4f6e4bd63338253de10355f",
+   "size": 1274,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "image provider: 24x16 Adam7 interlaced RGB PNG",
+   "path": "tests/data/ci/image/png_interlaced_24x16.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "pdf"
+    ]
+   }
+  },
+  {
+   "id": "png-interlaced-gray4-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "3d0cb2785800934ae1f18930ac9c156e0029588c0501b7dcc680880d986db18a",
+   "size": 328,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "image provider: 24x16 Adam7 interlaced 4-bit grayscale PNG",
+   "path": "tests/data/ci/image/png_interlaced_gray4_24x16.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "pdf"
+    ]
+   }
+  },
+  {
+   "id": "apng-3frame-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "57ff8723e2b3c354e18f99f50b196e1297456e187eaa8809b28de019b6a74d0f",
+   "size": 311,
+   "format": "apng",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "image provider: three-frame APNG (red, green, blue)",
+   "path": "tests/data/ci/image/apng_3frame_16x8.apng",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  }
+ ]
+}

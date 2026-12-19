@@ -53,6 +53,9 @@ jobs:
       - name: Fetch the Deflate sibling sources
         run: git clone --depth 1 "$DEFLATE_REPO" workspace/quirewise-deflate
 
+      - name: Fetch the Types sibling sources
+        run: git clone --depth 1 https://github.com/Quirewise/quirewise-types.git workspace/quirewise-types
+
       - name: Install Zig
         run: |
           set -euo pipefail
@@ -67,6 +70,7 @@ jobs:
           set -euo pipefail
           zig cc -target ${{ matrix.target }} -O2 -std=c11 \
             -Iinclude -Isrc -Iworkspace/quirewise-deflate/include \
+            -Iworkspace/quirewise-types/include \
             src/png_encode.c src/png_decode.c tools/pngtool.c \
             workspace/quirewise-deflate/src/inflate.c \
             workspace/quirewise-deflate/src/deflate_encode.c \

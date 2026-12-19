@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewisePng VERSION 0.9.0 LANGUAGES C)
+project(QuirewisePng VERSION 0.10.0 LANGUAGES C)
 
 # Quirewise PNG: standalone PNG encoder/decoder. Its only dependency is the
 # sibling Quirewise::Deflate package, which supplies RFC 1951/1950.
@@ -105,6 +105,8 @@ if(BUILD_TESTING)
 
     qw_png_test(quirewise_png_encode_test tests/png_encode_test.c)
     qw_png_test(quirewise_png_decode_test tests/png_decode_test.c)
+    qw_png_test(quirewise_png_codec_test tests/png_codec_test.c)
+    qw_png_test(quirewise_png_codec_extra_test tests/png_codec_extra_test.c)
     qw_png_test(quirewise_png_fuzz_smoke tests/png_fuzz_smoke.c)
 
     if(TARGET pngcmd)

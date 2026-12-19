@@ -58,14 +58,27 @@ static uint32_t rng_next(void) {
 }
 
 static void decode_once(const unsigned char *data, size_t size) {
-    uint8_t *pixels = NULL;
-    uint32_t width = 0, height = 0;
-    if (qwpng_decode_rgb8(data, size, &pixels, &width, &height) == QW_STATUS_OK) {
-        CHECK(pixels != NULL, "successful decode returns a buffer");
-        CHECK(width > 0u && height > 0u, "successful decode has dimensions");
-        qwpng_free(pixels);
+    QwPngImage image;
+    memset(&image, 0, sizeof(image));
+    if (qwpng_decode(data, size, &image) == QW_STATUS_OK) {
+        size_t channels =
+            image.format == QW_PNG_PIXEL_GRAY8
+                ? 1u
+                : (image.format == QW_PNG_PIXEL_RGB24 ? 3u : 4u);
+        CHECK(image.pixels != NULL, "successful decode returns a buffer");
+        CHECK(image.width > 0u && image.height > 0u,
+              "successful decode has dimensions");
+        CHECK(image.stride == (size_t)image.width * channels,
+              "successful decode has a consistent stride");
+        CHECK(image.size == image.stride * (size_t)image.height,
+              "successful decode has a consistent size");
+        qwpng_image_release(&image);
+        CHECK(image.pixels == NULL && image.size == 0u,
+              "release resets the image");
     } else {
-        CHECK(pixels == NULL, "failed decode returns no buffer");
+        CHECK(image.pixels == NULL, "failed decode returns no buffer");
+        CHECK(image.size == 0u && image.width == 0u && image.height == 0u,
+              "failed decode resets the image");
     }
 }
 

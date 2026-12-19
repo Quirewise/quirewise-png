@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "quirewise/png/png.h"
-#include "quirewise/png/png.h"
 
 static const unsigned char interlaced_png[] = {
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
@@ -62,9 +61,7 @@ int main(void)
     static uint8_t pixels[WIDTH * HEIGHT * 3];
     uint8_t buffer[4096];
     size_t png_size = 0u;
-    uint8_t *decoded = NULL;
-    uint32_t width = 0u;
-    uint32_t height = 0u;
+    QwPngImage decoded;
     size_t index;
 
     for (index = 0u; index < WIDTH * HEIGHT; ++index) {
@@ -72,41 +69,52 @@ int main(void)
         pixels[index * 3u + 1u] = (uint8_t)(index * 13u);
         pixels[index * 3u + 2u] = (uint8_t)(index * 29u);
     }
-    if (qwpng_encode_rgb8(pixels, WIDTH, HEIGHT, buffer,
-                                sizeof(buffer), &png_size) != QW_STATUS_OK) {
+    if (qwpng_encode_rgb8(pixels, WIDTH, HEIGHT, buffer, sizeof(buffer),
+                          &png_size) != QW_STATUS_OK) {
         fputs("png: encode failed\n", stderr);
         return 1;
     }
-    if (qwpng_decode_rgb8(buffer, png_size, &decoded, &width, &height) != QW_STATUS_OK) {
+    memset(&decoded, 0, sizeof(decoded));
+    if (qwpng_decode(buffer, png_size, &decoded) != QW_STATUS_OK) {
         fputs("png: decode failed\n", stderr);
         return 1;
     }
-    if (width != WIDTH || height != HEIGHT ||
-        memcmp(decoded, pixels, sizeof(pixels)) != 0) {
-        free(decoded);
+    if (decoded.width != WIDTH || decoded.height != HEIGHT ||
+        decoded.format != QW_PNG_PIXEL_RGB24 ||
+        decoded.stride != (size_t)WIDTH * 3u ||
+        decoded.size != sizeof(pixels) ||
+        memcmp(decoded.pixels, pixels, sizeof(pixels)) != 0) {
+        qwpng_image_release(&decoded);
         fputs("png: round-trip mismatch\n", stderr);
         return 1;
     }
-    free(decoded);
-    if (qwpng_decode_rgb8(buffer, png_size / 2u, &decoded, &width,
-                               &height) == QW_STATUS_OK) {
-        free(decoded);
+    qwpng_image_release(&decoded);
+    memset(&decoded, 0x5A, sizeof(decoded));
+    if (qwpng_decode(buffer, png_size / 2u, &decoded) == QW_STATUS_OK) {
+        qwpng_image_release(&decoded);
         fputs("png: truncated stream accepted\n", stderr);
         return 1;
     }
-    /* Adam7 interlaced stream produced by ImageMagick. */
-    if (qwpng_decode_rgb8(interlaced_png, sizeof(interlaced_png),
-                                &decoded, &width, &height) != QW_STATUS_OK) {
+    if (decoded.pixels != NULL || decoded.size != 0u) {
+        fputs("png: truncated stream left an output buffer\n", stderr);
+        return 1;
+    }
+    /* Adam7 interlaced 16-bit RGB stream produced by ImageMagick. */
+    memset(&decoded, 0, sizeof(decoded));
+    if (qwpng_decode(interlaced_png, sizeof(interlaced_png), &decoded) !=
+        QW_STATUS_OK) {
         fputs("png: interlaced decode failed\n", stderr);
         return 1;
     }
-    if (width != 8u || height != 8u || decoded == NULL ||
-        memcmp(decoded, interlaced_rgb, sizeof(interlaced_rgb)) != 0) {
-        free(decoded);
+    if (decoded.width != 8u || decoded.height != 8u ||
+        decoded.format != QW_PNG_PIXEL_RGB24 || decoded.pixels == NULL ||
+        decoded.size != sizeof(interlaced_rgb) ||
+        memcmp(decoded.pixels, interlaced_rgb, sizeof(interlaced_rgb)) != 0) {
+        qwpng_image_release(&decoded);
         fputs("png: interlaced pixel mismatch\n", stderr);
         return 1;
     }
-    free(decoded);
+    qwpng_image_release(&decoded);
     puts("png decoder: ok");
     return 0;
 }

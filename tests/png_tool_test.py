@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+import struct
 from pathlib import Path
 
 failures = 0
@@ -41,6 +42,40 @@ def parse_p6(payload: bytes) -> tuple[int, int, bytes]:
     if tokens[:1] != [b"P6"]:
         raise SystemExit("not a P6 PPM")
     return int(tokens[1]), int(tokens[2]), payload[index:]
+
+
+def parse_pam(payload: bytes) -> tuple[int, int, bytes]:
+    lines = payload.split(b"\n")
+    header: dict[str, bytes] = {}
+    index = 0
+    if lines[0] != b"P7":
+        raise SystemExit("not a P7 PAM")
+    for index in range(1, len(lines)):
+        line = lines[index]
+        if line == b"ENDHDR":
+            index += 1
+            break
+        key, _, value = line.partition(b" ")
+        header[key] = value
+    raster = b"\n".join(lines[index:])
+    if header.get(b"DEPTH") != b"4" or header.get(b"MAXVAL") != b"255":
+        raise SystemExit("unexpected PAM header")
+    return int(header[b"WIDTH"]), int(header[b"HEIGHT"]), raster
+
+
+def make_rgba_png(width: int, height: int, rgba: bytes) -> bytes:
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return (struct.pack(">I", len(payload)) + kind + payload +
+                struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF))
+
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        raw += rgba[y * width * 4:(y + 1) * width * 4]
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) +
+            chunk(b"IEND", b""))
 
 
 def main() -> int:
@@ -110,6 +145,45 @@ def main() -> int:
         bogus.write_bytes(b"not a png")
         check(run(tool, "decode", str(bogus), str(work / "x.ppm")).returncode == 4,
               "malformed input exits 4")
+
+        # Alpha is preserved: decode writes PAM (depth 4) and encode reads it.
+        rgba = bytes([255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 128])
+        alpha_png = work / "alpha.png"
+        alpha_png.write_bytes(make_rgba_png(3, 1, rgba))
+        alpha_pam = work / "alpha.pam"
+        result = run(tool, "decode", str(alpha_png), str(alpha_pam))
+        check(result.returncode == 0, "alpha decode exits 0")
+        if result.returncode == 0:
+            width, height, raster = parse_pam(alpha_pam.read_bytes())
+            check(width == 3 and height == 1,
+                  "alpha PAM has the expected dimensions")
+            check(raster == rgba, "alpha PAM preserves straight RGBA bytes")
+            reencoded = work / "alpha-roundtrip.png"
+            result = run(tool, "encode", "rgba", str(alpha_pam), str(reencoded))
+            check(result.returncode == 0, "rgba encode exits 0")
+            if result.returncode == 0:
+                payload = reencoded.read_bytes()
+                check(payload.startswith(b"\x89PNG\r\n\x1a\n"),
+                      "rgba output has PNG signature")
+                check(payload[24] == 8 and payload[25] == 6,
+                      "rgba output is 8-bit colour type 6")
+                alpha2 = work / "alpha2.pam"
+                result = run(tool, "decode", str(reencoded), str(alpha2))
+                check(result.returncode == 0, "rgba roundtrip decodes")
+                if result.returncode == 0:
+                    width, height, raster = parse_pam(alpha2.read_bytes())
+                    check(width == 3 and height == 1, "rgba roundtrip size")
+                    check(raster == rgba,
+                          "rgba roundtrip preserves straight alpha")
+
+        # A bad chunk CRC is rejected by the CLI with exit code 4.
+        bad_crc = bytearray(make_rgba_png(1, 1, bytes([1, 2, 3, 4])))
+        bad_crc[32] ^= 0x5A  # last byte of the IHDR CRC
+        bad_png = work / "badcrc.png"
+        bad_png.write_bytes(bytes(bad_crc))
+        check(run(tool, "decode", str(bad_png),
+                  str(work / "badcrc.pam")).returncode == 4,
+              "CRC mismatch exits 4")
 
     if failures:
         print(f"{failures} png tool check(s) failed", file=sys.stderr)
