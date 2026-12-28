@@ -34,7 +34,8 @@ if(NOT TARGET Quirewise::Types)
     endif()
 endif()
 
-add_library(quirewise_png ${QW_LIBRARY_TYPE} src/png_encode.c src/png_decode.c)
+add_library(quirewise_png ${QW_LIBRARY_TYPE} src/png_encode.c src/png_decode.c
+    src/png_stream.c)
 add_library(Quirewise::Png ALIAS quirewise_png)
 set_target_properties(quirewise_png PROPERTIES
     EXPORT_NAME Png
@@ -108,6 +109,9 @@ if(BUILD_TESTING)
     qw_png_test(quirewise_png_codec_test tests/png_codec_test.c)
     qw_png_test(quirewise_png_codec_extra_test tests/png_codec_extra_test.c)
     qw_png_test(quirewise_png_fuzz_smoke tests/png_fuzz_smoke.c)
+    qw_png_test(quirewise_png_stream_test tests/png_stream_test.c)
+    qw_png_test(quirewise_png_stream_session_test
+        tests/png_stream_session_test.c)
 
     if(TARGET pngcmd)
         find_package(Python3 COMPONENTS Interpreter QUIET)
