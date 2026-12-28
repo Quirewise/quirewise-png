@@ -146,6 +146,176 @@ QwStatus qwpng_decode_rgb8(const uint8_t *data, size_t size,
                            uint8_t **out_pixels, uint32_t *out_width,
                            uint32_t *out_height);
 
+/* Positional-reader streaming decode of one non-interlaced PNG.
+ *
+ * Compressed bytes are supplied by read_at on demand and inflated through a
+ * callback with constant memory.  Rows are unfiltered as a stream and only
+ * the requested source window is converted to straight RGBA8; out_width /
+ * out_height select nearest-neighbour scaling of that window directly during
+ * scanning (zero means width / height).  The decoder never allocates the
+ * full compressed stream, the complete inflated image or the full frame.
+ * Interlaced sources return ERR_UNSUPPORTED here; callers can use the
+ * bounded whole-buffer decoder for small interlaced images. */
+typedef QwStatus (*QwPngStreamReadAtFn)(void *user, uint64_t offset,
+                                         uint8_t *dst, size_t size,
+                                         size_t *out_read);
+typedef int (*QwPngStreamCancelFn)(void *user);
+
+typedef struct QwPngStreamOptions {
+    uint32_t struct_size;       /* sizeof(QwPngStreamOptions) */
+    uint32_t flags;             /* must be 0 */
+    QwPngStreamReadAtFn read_at; /* required */
+    void *user;                 /* passed to read_at */
+    QwPngStreamCancelFn cancel; /* optional */
+    void *cancel_user;          /* passed to cancel */
+    uint64_t total_size;        /* exact logical input size */
+    uint32_t x, y;              /* source window origin (stored pixels) */
+    uint32_t width, height;     /* source window dimensions */
+    uint32_t out_width;         /* 0 selects width */
+    uint32_t out_height;        /* 0 selects height */
+    uint32_t sampling;          /* 0 or 1 = nearest neighbour */
+    uint32_t reserved;
+    uint64_t max_output_bytes;  /* 0 = no extra cap; checked before writing */
+    uint32_t scale_num;         /* sampling 2: rational source scale numerator */
+    uint32_t scale_den;         /* sampling 2: rational source scale denominator */
+    int64_t scale_origin_x;     /* sampling 2: scaled-space origin of output 0 */
+    int64_t scale_origin_y;
+    uint64_t max_working_bytes; /* 0 = no cap; per-call transient working set,
+                                 * checked before row buffers are allocated */
+} QwPngStreamOptions;
+
+#define QW_PNG_STREAM_FLAG_SEQUENTIAL_SCAN (1u << 0)
+#define QW_PNG_STREAM_FLAG_SCALED          (1u << 1)
+#define QW_PNG_STREAM_FLAG_CHECKPOINT_RESUMED (1u << 2)
+#define QW_PNG_STREAM_FLAG_EARLY_STOP      (1u << 3)
+
+typedef struct QwPngStreamStats {
+    size_t struct_size;
+    uint32_t flags;
+    uint32_t sampling;
+    uint32_t source_width, source_height;
+    uint32_t out_width, out_height;
+    uint32_t reserved;
+    uint64_t bytes_requested, bytes_read;
+    uint64_t source_rows_scanned;
+    uint64_t source_pixels_scanned;
+    uint64_t output_pixels, output_bytes;
+    uint64_t peak_work_bytes;
+    uint64_t index_bytes;        /* resident IDAT + checkpoint index after call */
+    uint64_t index_limit_bytes;  /* hard cap for the growable index */
+    uint64_t session_fixed_bytes;/* fixed session overhead (read buffer etc.) */
+    uint64_t resume_first_row;   /* first source row inflated by this call */
+    uint32_t resumed;            /* 1 when this call restarted from a checkpoint */
+    uint32_t checkpoints;        /* checkpoints resident after this call */
+    uint64_t reserved64[4];
+} QwPngStreamStats;
+
+/* out_rgba must point to out_width * out_height * 4 bytes.  On success the
+ * result is tight, top-down, straight RGBA8 (gray/indexed expanded,
+ * 16-bit rounded to 8 bits, tRNS alpha preserved).  Short reads before the
+ * declared EOF are IO errors; truncation and bad CRCs are FORMAT errors.
+ * Cancellation returns ERR_CANCELLED and leaves no partial result promised
+ * to callers. */
+QwStatus qwpng_decode_region_stream(const QwPngStreamOptions *options,
+                                    uint8_t *out_rgba, size_t out_size,
+                                    QwPngStreamStats *out_stats);
+
+/* Persistent PNG stream session.
+ *
+ * A session owns the parsed header/palette, a bounded read-ahead buffer, the
+ * IDAT chunk extent index and a bounded list of DEFLATE block-boundary
+ * checkpoints.  Reusing one session across calls lets a later region call
+ * restart at the nearest checkpoint instead of inflating from the first row.
+ * The session never stores the compressed stream or a decoded frame: memory
+ * is fixed overhead + read buffer + the growable index (index_limit_bytes).
+ *
+ * Cost contract (also mirrored by Image's stream plan):
+ *   - working_bytes  : per-call transient peak: row buffers + fixed inflate
+ *                      state; returns the same value whether cold or warm.
+ *   - session_fixed_bytes : constant overhead of a session (read buffer etc.).
+ *   - index_limit_bytes   : hard cap for IDAT extents + checkpoints.  The
+ *                      session refuses to grow the index beyond this, so a
+ *                      caller can reserve fixed + limit + working + output
+ *                      before the first call.
+ *   - index_bytes    : actual resident index bytes at the time of the query
+ *                      (<= index_limit_bytes); informative only.
+ * `max_working_bytes` is checked against working_bytes before any per-call
+ * allocation.  A session is NOT thread-safe: callers must serialise decode
+ * calls (and plan queries that read the index) for the same session.  A
+ * session does not own the host reader; the reader object/context must stay
+ * valid until the session is closed and must be the same one passed to
+ * qwpng_stream_session_create (matching read_at, user and total_size). */
+typedef struct QwPngStreamSession QwPngStreamSession;
+
+#define QW_PNG_STREAM_INDEX_LIMIT_BYTES (UINT64_C(10) * 1024u * 1024u)
+#define QW_PNG_STREAM_SESSION_FIXED_BYTES (UINT64_C(2) * 1024u * 1024u)
+#define QW_PNG_STREAM_CHECKPOINT_INTERVAL (UINT64_C(4) * 1024u * 1024u)
+
+/* Values used by qwpng_stream_session_create and by the non-allocating
+ * qwpng_stream_probe / qwpng_stream_working_bytes helpers. */
+uint64_t qwpng_stream_session_fixed_bytes(void);
+uint64_t qwpng_stream_index_limit_bytes(void);
+
+/* Per-call transient working set estimate for a source with the given
+ * geometry.  Returns 0 when the row geometry overflows. */
+uint64_t qwpng_stream_working_bytes(uint32_t width, uint32_t height,
+                                    uint32_t channels, uint32_t bit_depth);
+
+/* Non-allocating header probe.  Reads only up to the first IDAT (plus any
+ * pre-IDAT chunks needed for palette/transparency/animation detection) using
+ * a bounded stack buffer.  Returns OK when IHDR and the pre-IDAT structure
+ * were parsed; interlaced and animated sources are reported through the
+ * flags so callers can choose a fallback without allocating a session. */
+typedef struct QwPngStreamProbe {
+    size_t struct_size;
+    uint32_t width, height;
+    uint8_t bit_depth, color_type, interlace;
+    uint8_t channels;
+    uint8_t animated;   /* acTL seen before the first IDAT */
+    uint8_t reserved8;
+    uint32_t reserved;
+    uint64_t row_bytes, row_span;
+    uint64_t working_bytes;
+    uint64_t session_fixed_bytes;
+    uint64_t index_limit_bytes;
+} QwPngStreamProbe;
+
+QwStatus qwpng_stream_probe(const QwPngStreamOptions *options,
+                            QwPngStreamProbe *out_probe);
+
+/* Creates a session for a non-interlaced, non-animated PNG source.  Animated
+ * (acTL) or interlaced sources return QW_STATUS_ERR_UNSUPPORTED so callers
+ * can use their explicit fallback path; malformed input returns ERR_FORMAT.
+ * On failure *out_session is NULL. */
+QwStatus qwpng_stream_session_create(const QwPngStreamOptions *options,
+                                     QwPngStreamSession **out_session);
+void qwpng_stream_session_close(QwPngStreamSession *session);
+
+/* Decodes one region using a session.  The region/sampling/output fields of
+ * options are used per call; read_at, user and total_size must match the
+ * session's source.  Cancellation may interrupt header-independent reads,
+ * inflate, row filtering and sampling.  On success the result is tight
+ * straight RGBA8.  On failure the output buffer content is unspecified and
+ * must not be published. */
+QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
+                                     const QwPngStreamOptions *options,
+                                     uint8_t *out_rgba, size_t out_size,
+                                     QwPngStreamStats *out_stats);
+
+/* Resident index bytes currently held by a session. */
+uint64_t qwpng_stream_session_index_bytes(const QwPngStreamSession *session);
+
+/* Non-mutating row-scan estimate for one region request on a session.
+ * cold_rows is the worst case when starting from the first row; warm_rows is
+ * the expected count when restarting at the nearest stored checkpoint
+ * (equal to cold when no checkpoint applies).  Both count source rows, not
+ * output rows.  Used by Image's stream plan; performs no reads or
+ * allocations. */
+QwStatus qwpng_stream_session_plan(const QwPngStreamSession *session,
+                                   const QwPngStreamOptions *options,
+                                   uint64_t *out_cold_rows,
+                                   uint64_t *out_warm_rows);
+
 /* Releases a buffer returned by qwpng_decode_rgb8. NULL is accepted. */
 void qwpng_free(void *pixels);
 
