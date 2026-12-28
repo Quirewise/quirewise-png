@@ -118,7 +118,6 @@ static int check_case(const uint8_t *png, size_t png_size, uint32_t width,
             QwPngStreamStats stats;
             uint8_t *out;
             uint32_t oy, ox;
-            size_t i;
             x = cases[c].x; y = cases[c].y;
             rw = cases[c].w; rh = cases[c].h;
             ow = cases[c].ow; oh = cases[c].oh;
