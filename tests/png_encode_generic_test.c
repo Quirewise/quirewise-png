@@ -381,7 +381,7 @@ static void test_multi_idat(void)
     QwPngEncodeOptions options;
     size_t bound, size = 0u;
     uint8_t *png;
-    size_t position, count = 0u, first = 0u, last = 0u;
+    size_t position, count = 0u, first = 0u;
     int consecutive = 1;
     int idat_started = 0;
     int idat_closed = 0;
@@ -424,7 +424,6 @@ static void test_multi_idat(void)
             if (count == 0u) {
                 first = position;
             }
-            last = position;
             expected_next = position + 12u + (size_t)length;
             count++;
             CHECK(length <= 7u, "IDAT chunk payload <= requested size");

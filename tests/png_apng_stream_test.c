@@ -129,7 +129,6 @@ static void test_two_frame_default_participating(void)
     QwPngStreamStats stats;
     uint32_t delay = 0u, loops = 0u;
     int has_loop = 0;
-    QwStatus status;
 
     CHECK(data != NULL, "two-frame fixture exists");
     if (data == NULL) {

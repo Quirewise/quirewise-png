@@ -538,7 +538,6 @@ static void test_limits_and_api_errors(void)
         QwPngMetaInfo info;
         QwPngMetaChunk chunk;
         QwPngText text;
-        const uint8_t *profile = (const uint8_t *)0x1;
         size_t profile_size = 99u;
         size_t count = 0u;
         size_t index = 0u;
@@ -786,7 +785,6 @@ static void test_embed_roundtrip(void)
     TestBuf target;
     TestBuf embedded;
     uint8_t *buffer;
-    size_t buffer_size;
     size_t bound;
     size_t out_size = 0u;
     size_t count = 0u;
@@ -1093,7 +1091,6 @@ static void test_embed_indexed_and_compatibility(void)
     uint8_t *buffer;
     size_t out_size = 0u;
     QwPngImage image;
-    size_t index;
 
     if (meta == NULL) {
         return;
@@ -1157,6 +1154,8 @@ static void test_embed_indexed_and_compatibility(void)
             qwpng_meta_close(parsed);
             parsed = NULL;
         }
+        tb_free(&out);
+        tb_free(&target);
         free(buffer);
     }
 
@@ -1224,6 +1223,7 @@ static void test_embed_indexed_and_compatibility(void)
         qwpng_meta_close(indexed_meta);
         free(small);
     }
+    qwpng_meta_close(meta);
 }
 
 int main(void)
