@@ -35,7 +35,9 @@ if(NOT TARGET Quirewise::Types)
 endif()
 
 add_library(quirewise_png ${QW_LIBRARY_TYPE} src/png_encode.c src/png_decode.c
-    src/png_stream.c)
+    src/png_stream.c src/png_apng.c src/png_apng_encode16.c src/png_meta.c
+    src/png_encode_generic.c src/png_apng_stream.c
+    src/png_apng_encode_ex.c)
 add_library(Quirewise::Png ALIAS quirewise_png)
 set_target_properties(quirewise_png PROPERTIES
     EXPORT_NAME Png
@@ -112,6 +114,21 @@ if(BUILD_TESTING)
     qw_png_test(quirewise_png_stream_test tests/png_stream_test.c)
     qw_png_test(quirewise_png_stream_session_test
         tests/png_stream_session_test.c)
+    qw_png_test(quirewise_png_stream_interlaced_test
+        tests/png_stream_interlaced_test.c)
+    qw_png_test(quirewise_png_apng_test tests/png_apng_test.c)
+    qw_png_test(quirewise_png_apng_encode_test
+        tests/png_apng_encode_test.c)
+    qw_png_test(quirewise_png_16bit_test tests/png_16bit_test.c)
+    qw_png_test(quirewise_png_apng_encode16_test
+        tests/png_apng_encode16_test.c)
+    qw_png_test(quirewise_png_trns_encode_test tests/png_trns_encode_test.c)
+    qw_png_test(quirewise_png_metadata_test tests/png_metadata_test.c)
+    qw_png_test(quirewise_png_encode_generic_test
+        tests/png_encode_generic_test.c)
+    qw_png_test(quirewise_png_apng_stream_test tests/png_apng_stream_test.c)
+    qw_png_test(quirewise_png_apng_encode_ex_test
+        tests/png_apng_encode_ex_test.c)
 
     if(TARGET pngcmd)
         find_package(Python3 COMPONENTS Interpreter QUIET)

@@ -148,6 +148,166 @@
      "png"
     ]
    }
+  },
+  {
+   "id": "apng-two-frame-rgba-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "e89f982e7e6168d5e79aef78211880663a5081fc29aed1c60d367e0a3a91b478",
+   "size": 215,
+   "format": "apng",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: two-frame RGBA APNG, default image in animation, split fdAT",
+   "path": "tests/data/png/apng/two-frame-rgba.apng",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "apng-default-static-indexed-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "efe4a7451f6aac604039baf1c4bcd6674e41ad9ec58fbb27be4050db2020f4c1",
+   "size": 249,
+   "format": "apng",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: indexed APNG with PLTE/tRNS and default image outside animation",
+   "path": "tests/data/png/apng/default-static-indexed.apng",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "png16-gray-trns-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "bcebcc02c34fd559e77afcbee9504ed04b65137ee29d46e6668591a72fb89188",
+   "size": 89,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: 2x2 16-bit gray with tRNS 0x1234",
+   "path": "tests/data/png/native16/gray16-trns-2x2.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "png16-rgb-trns-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "2044575bbf33768243e3fe1bae9add9e4a825e99c5ddb40b366ffbe7ada2e891",
+   "size": 96,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: 2x1 16-bit RGB with tRNS",
+   "path": "tests/data/png/native16/rgb16-trns-2x1.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "png16-rgba-multi-idat-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "5934bbd8f1f63267e612f1825d56732de58e1ff57c31f633f6c896d1ef343061",
+   "size": 94,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: 2x1 16-bit RGBA with two IDAT chunks",
+   "path": "tests/data/png/native16/rgba16-multi-idat-2x1.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "png16-gray-alpha-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "7d34c70848126051c38faccca4b1543b68ef8ad5b6c64a8cfd7df7b75d3b24f6",
+   "size": 74,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: 2x1 16-bit gray+alpha",
+   "path": "tests/data/png/native16/gray-alpha16-2x1.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "png16-gray-adam7-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "183eb678deb4fed59ab7975246c8c4ac14a27fe1ce98c9e79978acf143b989e7",
+   "size": 89,
+   "format": "png",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: 3x3 16-bit gray Adam7",
+   "path": "tests/data/png/native16/gray16-adam7-3x3.png",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "apng16-two-frame-rgba-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "b2ee58a5bab469612f560aa3c2992ce16bd2f929e4da09983f677342dd7cb72d",
+   "size": 203,
+   "format": "apng",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PNG A4: 16-bit RGBA APNG, default image in animation",
+   "path": "tests/data/png/native16/apng-two-frame-rgba16.apng",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
   }
  ]
 }

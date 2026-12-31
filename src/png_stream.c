@@ -17,8 +17,8 @@
  * row buffers, fixed inflate state, the read-ahead buffer and the bounded
  * index.
  *
- * Scope: non-interlaced, non-animated PNG sources.  Animated and interlaced
- * inputs return ERR_UNSUPPORTED and the caller chooses its fallback. */
+ * Scope: non-interlaced and Adam7 PNG sources, including the default image of
+ * animated APNG sources (IDAT only; frames are not assembled here). */
 #include <quirewise/png/png.h>
 
 #include <quirewise/deflate/deflate.h>
@@ -57,6 +57,12 @@ typedef struct PngStreamInfo {
     uint16_t transparent_gray;
     uint16_t transparent_rgb[3];
 } PngStreamInfo;
+
+typedef struct PngPassGeom {
+    uint32_t start_x, start_y, step_x, step_y;
+    uint32_t width, height;
+    size_t row_bytes, row_span;
+} PngPassGeom;
 
 typedef struct PngIdatChunk {
     uint64_t virtual_start;
@@ -103,6 +109,8 @@ struct QwPngStreamSession {
     uint64_t idat_last_end;
     int idat_started;
     int idat_full;
+    uint64_t total_rows;            /* sum of source rows over passes */
+    uint64_t total_inflated_bytes;  /* sum of pass row spans */
     PngCheckpoint *checkpoints[PNGS_MAX_CHECKPOINTS];
     uint32_t checkpoint_count;
     uint64_t idat_bytes;
@@ -142,6 +150,11 @@ typedef struct PngStream {
     size_t row_got;
     uint32_t rows_seen;
     uint32_t next_out_y;
+    uint32_t interlace;
+    uint32_t pass, pass_count, pass_rows_seen;
+    PngPassGeom pass_geom;
+    int all_done;
+    uint64_t source_pixels_done;
 
     uint64_t output_pixels;
     uint64_t peak_work;
@@ -247,6 +260,94 @@ static uint32_t pngs_sample_max(uint8_t bit_depth)
     return bit_depth >= 16u ? 65535u : ((1u << bit_depth) - 1u);
 }
 
+/* Geometry of one Adam7 pass (or pass 0 of a non-interlaced image).  The
+ * filtered stream is the concatenation of all non-empty pass row sequences. */
+static int pngs_pass_geometry(const PngStreamInfo *info, uint32_t pass,
+                              PngPassGeom *out)
+{
+    static const uint32_t start_x[7] = {0u, 4u, 0u, 2u, 0u, 1u, 0u};
+    static const uint32_t start_y[7] = {0u, 0u, 4u, 0u, 2u, 0u, 1u};
+    static const uint32_t step_x[7] = {8u, 8u, 4u, 4u, 2u, 2u, 1u};
+    static const uint32_t step_y[7] = {8u, 8u, 8u, 4u, 4u, 2u, 2u};
+    uint64_t pw, ph, row_bits;
+    uint32_t channels;
+
+    if (info == NULL || out == NULL) {
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!info->interlace) {
+        if (pass != 0u) {
+            return 0;
+        }
+        out->start_x = 0u;
+        out->start_y = 0u;
+        out->step_x = 1u;
+        out->step_y = 1u;
+        out->width = info->width;
+        out->height = info->height;
+    } else {
+        if (pass >= 7u) {
+            return 0;
+        }
+        out->start_x = start_x[pass];
+        out->start_y = start_y[pass];
+        out->step_x = step_x[pass];
+        out->step_y = step_y[pass];
+        pw = info->width > out->start_x
+                 ? ((uint64_t)info->width - out->start_x +
+                    (uint64_t)out->step_x - 1u) /
+                       out->step_x
+                 : 0u;
+        ph = info->height > out->start_y
+                 ? ((uint64_t)info->height - out->start_y +
+                    (uint64_t)out->step_y - 1u) /
+                       out->step_y
+                 : 0u;
+        if (pw > UINT32_MAX || ph > UINT32_MAX) {
+            return 0;
+        }
+        out->width = (uint32_t)pw;
+        out->height = (uint32_t)ph;
+    }
+    channels = (uint32_t)pngs_channels(info->color_type);
+    row_bits = (uint64_t)out->width * (uint64_t)channels *
+               (uint64_t)info->bit_depth;
+    if (row_bits > (uint64_t)SIZE_MAX - 8u) {
+        return 0;
+    }
+    out->row_bytes = (size_t)((row_bits + 7u) / 8u);
+    out->row_span = out->row_bytes + 1u;
+    return 1;
+}
+
+static int pngs_total_layout(const PngStreamInfo *info, uint64_t *out_rows,
+                             uint64_t *out_bytes)
+{
+    uint32_t pass, limit = info->interlace ? 7u : 1u;
+    uint64_t rows = 0u, bytes = 0u;
+    for (pass = 0u; pass < limit; ++pass) {
+        PngPassGeom g;
+        if (!pngs_pass_geometry(info, pass, &g)) {
+            return 0;
+        }
+        if (g.width == 0u || g.height == 0u) {
+            continue;
+        }
+        if (rows > UINT64_MAX - (uint64_t)g.height) {
+            return 0;
+        }
+        rows += (uint64_t)g.height;
+        if ((uint64_t)g.height > (UINT64_MAX - bytes) / (uint64_t)g.row_span) {
+            return 0;
+        }
+        bytes += (uint64_t)g.height * (uint64_t)g.row_span;
+    }
+    *out_rows = rows;
+    *out_bytes = bytes;
+    return 1;
+}
+
 static int pngs_chunk_type_valid(const uint8_t type[4])
 {
     unsigned i;
@@ -325,6 +426,11 @@ static QwStatus pngs_io_fill(PngIO *io, uint64_t offset)
     if (offset >= io->total_size) {
         return QW_STATUS_ERR_FORMAT;
     }
+    /* A fill writes directly into io->buf.  Invalidate the committed range
+     * first so a partial/failed/cancelled fill cannot leave new bytes visible
+     * under the previous offset/length. */
+    io->off = 0u;
+    io->len = 0u;
     remaining = io->total_size - offset;
     want = remaining < (uint64_t)io->cap ? (size_t)remaining : io->cap;
     while (done < want) {
@@ -800,7 +906,10 @@ static void pngs_store_checkpoint(PngStream *ps,
     uint8_t *body;
     uint32_t i, pos;
 
-    if (ps->row_span == 0u || state == NULL) {
+    /* Adam7 requests always need every pass, so a single-pass row checkpoint
+     * cannot skip useful output work; keep the interlaced path checkpoint-free
+     * (full-stream constant-memory scan) rather than storing an invalid state. */
+    if (ps->info.interlace || ps->row_span == 0u || state == NULL) {
         return;
     }
     expected_rows = state->total_output / (uint64_t)ps->row_span;

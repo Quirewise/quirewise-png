@@ -317,11 +317,90 @@ static void test_rgb8_convenience(void)
     qwpng_free(NULL);
 }
 
+/* M7 LIMITED colour contract: the PNG package does not parse or apply iCCP
+ * (or gAMA); an iCCP chunk is an anonymous ancillary chunk whose CRC is
+ * checked and whose payload is skipped.  A corrupt ICC payload inside an
+ * otherwise valid chunk must therefore leave raw pixel output identical to
+ * the profile-free control, never crash, and never modify the caller's input
+ * bytes.  (The input bytes are the "original file"; the package has no
+ * metadata rewriting API.) */
+static void test_corrupt_iccp_left_untouched(void)
+{
+    static const uint8_t rgb[24] = {
+        1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u,
+        201u, 202u, 203u, 204u, 205u, 206u, 207u, 208u, 209u, 210u, 211u, 212u
+    };
+    static const uint8_t bad_icc[] = {
+        'b', 'a', 'd', 0u, 0u, 0x78u, 0x9cu, 0xffu, 0xffu, 0xffu, 0xffu
+    };
+    static const uint8_t bad_icc_zlib[] = {
+        'i', 'c', 'c', 0u, 0u, 0x78u, 0x9cu, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x01u
+    };
+    const uint8_t *payloads[2] = {bad_icc, bad_icc_zlib};
+    size_t payload_sizes[2] = {sizeof(bad_icc), sizeof(bad_icc_zlib)};
+    TestBuf control;
+    TestBuf with_icc;
+    QwPngImage ctrl_img;
+    size_t k;
+    uint8_t *raw;
+
+    build_rgb8(&control, 4u, 2u, rgb);
+    CHECK(!control.failed, "iCCP control fixture built");
+    memset(&ctrl_img, 0, sizeof(ctrl_img));
+    CHECK(qwpng_decode(control.data, control.size, &ctrl_img) == QW_STATUS_OK,
+          "iCCP control decodes");
+    expect_image(&ctrl_img, 4u, 2u, QW_PNG_PIXEL_RGB24, rgb, sizeof(rgb),
+                 "iCCP control raw RGB");
+
+    for (k = 0u; k < 2u; ++k) {
+        QwPngImage img;
+        uint8_t *snapshot;
+        uint32_t width = 0u, height = 0u;
+        png_begin(&with_icc);
+        add_ihdr(&with_icc, 4u, 2u, 8u, 2u, 0u);
+        add_chunk(&with_icc, "iCCP", payloads[k], payload_sizes[k]);
+        raw = make_rows(rgb, 2u, 12u);
+        CHECK(raw != NULL, "iCCP rows allocated");
+        if (raw != NULL) {
+            add_idat_raw(&with_icc, raw, 13u * 2u);
+            free(raw);
+        }
+        add_iend(&with_icc);
+        CHECK(!with_icc.failed, "iCCP fixture built");
+        if (with_icc.failed) continue;
+        snapshot = (uint8_t *)malloc(with_icc.size);
+        CHECK(snapshot != NULL, "iCCP snapshot allocated");
+        if (snapshot == NULL) continue;
+        memcpy(snapshot, with_icc.data, with_icc.size);
+
+        CHECK(qwpng_probe(with_icc.data, with_icc.size) == 1,
+              "iCCP probe remains true");
+        CHECK(qwpng_peek_dimensions(with_icc.data, with_icc.size, &width,
+                                    &height) == QW_STATUS_OK &&
+                  width == 4u && height == 2u,
+              "iCCP peek_dimensions ignores ancillary chunk");
+        memset(&img, 0, sizeof(img));
+        CHECK(qwpng_decode(with_icc.data, with_icc.size, &img) == QW_STATUS_OK,
+              "iCCP decode succeeds");
+        expect_image(&img, 4u, 2u, QW_PNG_PIXEL_RGB24, rgb, sizeof(rgb),
+                     "iCCP raw pixels equal profile-free control");
+        CHECK(memcmp(snapshot, with_icc.data, with_icc.size) == 0,
+              "iCCP caller input bytes unchanged");
+        qwpng_image_release(&img);
+        free(snapshot);
+        tb_free(&with_icc);
+    }
+    qwpng_image_release(&ctrl_img);
+    tb_free(&control);
+}
+
 int main(void)
 {
     test_resource_limits();
     test_encode_roundtrip();
     test_rgb8_convenience();
+    test_corrupt_iccp_left_untouched();
     if (failures != 0) {
         fprintf(stderr, "png codec limits/encode: %d check(s) failed\n", failures);
         return 1;

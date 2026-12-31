@@ -1,7 +1,8 @@
 /* Streaming PNG session tests: bounded open reads, multi-block stored zlib
  * streams with IDAT chunk splitting, checkpoint creation on a full scan,
  * checkpoint-resumed region reads, early stop, cancellation, budget negatives
- * and unsupported interlaced/animated diagnostics. */
+ * and interlaced-open/animated diagnostics (Adam7 pixels are covered by
+ * png_stream_interlaced_test). */
 #include <quirewise/png/png.h>
 #include <quirewise/deflate/deflate.h>
 
@@ -54,6 +55,67 @@ static QwStatus mem_read_at(void *user, uint64_t offset, uint8_t *dst,
 static int mem_cancel(void *user)
 {
     return ((MemoryReader *)user)->cancel;
+}
+
+/* Reader for the failed-fill cache regression: a request crossing `cutoff`
+ * either writes the prefix then reports ERR_IO, or reports OK with that short
+ * progress exactly once. */
+typedef struct FaultReader {
+    const uint8_t *data;
+    size_t size;
+    uint64_t cutoff;
+    int fail;
+    int ok_short_once;
+    size_t calls;
+    size_t served;
+    size_t failed_calls;
+    size_t ok_short_hits;
+} FaultReader;
+
+static QwStatus fault_read_at(void *user, uint64_t offset, uint8_t *dst,
+                              size_t size, size_t *out_read)
+{
+    FaultReader *r = (FaultReader *)user;
+    size_t want;
+    *out_read = 0u;
+    r->calls++;
+    if (offset > (uint64_t)r->size) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    want = r->size - (size_t)offset;
+    if (want > size) {
+        want = size;
+    }
+    if (r->fail && offset < r->cutoff &&
+        offset + (uint64_t)size > r->cutoff) {
+        size_t partial = (size_t)(r->cutoff - offset);
+        if (partial > want) {
+            partial = want;
+        }
+        if (partial != 0u) {
+            memcpy(dst, r->data + (size_t)offset, partial);
+        }
+        *out_read = partial;
+        r->served += partial;
+        r->failed_calls++;
+        return QW_STATUS_ERR_IO;
+    }
+    if (r->ok_short_once && offset < r->cutoff &&
+        offset + (uint64_t)size > r->cutoff) {
+        size_t partial = (size_t)(r->cutoff - offset);
+        if (partial > want) {
+            partial = want;
+        }
+        want = partial;
+        r->ok_short_once = 0;
+        r->ok_short_hits++;
+    }
+    if (want != 0u) {
+        memcpy(dst, r->data + (size_t)offset, want);
+    }
+    *out_read = want;
+    r->served += want;
+    return QW_STATUS_OK;
 }
 
 static uint8_t pattern_r(unsigned x, unsigned y)
@@ -286,12 +348,63 @@ static int check_pixel(const uint8_t *out, uint32_t out_w, uint32_t ox,
            p[2] == pattern_b(sx, sy) && p[3] == 255u;
 }
 
+static uint8_t *read_stream_fixture(const char *relative, size_t *out_size)
+{
+    const char *directory = getenv("QW_PNG_DATA_DIR");
+    char path[1024];
+    FILE *file;
+    long length;
+    uint8_t *data;
+
+    *out_size = 0u;
+    if (directory == NULL || directory[0] == '\0' ||
+        snprintf(path, sizeof(path), "%s/%s", directory, relative) < 0) {
+        return NULL;
+    }
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        return NULL;
+    }
+    if (fseek(file, 0L, SEEK_END) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    length = ftell(file);
+    if (length <= 0 || fseek(file, 0L, SEEK_SET) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    data = (uint8_t *)malloc((size_t)length);
+    if (data == NULL) {
+        fclose(file);
+        return NULL;
+    }
+    if (fread(data, 1u, (size_t)length, file) != (size_t)length) {
+        free(data);
+        fclose(file);
+        return NULL;
+    }
+    fclose(file);
+    *out_size = (size_t)length;
+    return data;
+}
+
 static void options_init(QwPngStreamOptions *o, MemoryReader *reader,
                          size_t total)
 {
     memset(o, 0, sizeof(*o));
     o->struct_size = sizeof(*o);
     o->read_at = mem_read_at;
+    o->user = reader;
+    o->total_size = total;
+}
+
+static void fault_options_init(QwPngStreamOptions *o, FaultReader *reader,
+                               size_t total)
+{
+    memset(o, 0, sizeof(*o));
+    o->struct_size = sizeof(*o);
+    o->read_at = fault_read_at;
     o->user = reader;
     o->total_size = total;
 }
@@ -521,8 +634,9 @@ int main(void)
         }
     }
 
-    /* Interlaced and animated sources are rejected with UNSUPPORTED and the
-     * probe reports why without allocating a session. */
+    /* Adam7 opens as a streaming session (detailed pixel tests live in
+     * png_stream_interlaced_test).  Animated APNG sources are accepted and
+     * stream their default image (IDAT); the probe reports both flags. */
     {
         uint8_t *bad;
         size_t bad_size = 0u;
@@ -541,10 +655,14 @@ int main(void)
                 if (qwpng_stream_probe(&opts, &probe) != QW_STATUS_OK ||
                     probe.interlace != 1u ||
                     qwpng_stream_session_create(&opts, &session) !=
-                        QW_STATUS_ERR_UNSUPPORTED ||
-                    session != NULL) {
+                        QW_STATUS_OK ||
+                    session == NULL) {
                     fprintf(stderr, "interlaced diagnostics failed\n");
                     ok = 0;
+                }
+                if (session != NULL) {
+                    qwpng_stream_session_close(session);
+                    session = NULL;
                 }
                 free(bad);
             }
@@ -554,6 +672,7 @@ int main(void)
             if (bad == NULL) {
                 ok = 0;
             } else {
+                size_t full_bytes = (size_t)TEST_WIDTH * TEST_HEIGHT * 4u;
                 memset(&r, 0, sizeof(r));
                 r.data = bad;
                 r.size = bad_size;
@@ -562,13 +681,118 @@ int main(void)
                 if (qwpng_stream_probe(&opts, &probe) != QW_STATUS_OK ||
                     probe.animated != 1u ||
                     qwpng_stream_session_create(&opts, &session) !=
-                        QW_STATUS_ERR_UNSUPPORTED ||
-                    session != NULL) {
-                    fprintf(stderr, "animated diagnostics failed\n");
+                        QW_STATUS_OK ||
+                    session == NULL) {
+                    fprintf(stderr,
+                            "animated default-image session not accepted\n");
                     ok = 0;
+                }
+                if (session != NULL) {
+                    opts.x = 0u;
+                    opts.y = 0u;
+                    opts.width = TEST_WIDTH;
+                    opts.height = TEST_HEIGHT;
+                    opts.out_width = TEST_WIDTH;
+                    opts.out_height = TEST_HEIGHT;
+                    opts.sampling = 1u;
+                    memset(out, 0, full_bytes);
+                    memset(&stats, 0, sizeof(stats));
+                    if (qwpng_stream_session_decode(session, &opts, out,
+                                                    full_bytes,
+                                                    &stats) !=
+                            QW_STATUS_OK ||
+                        !check_pixel(out, TEST_WIDTH, 0u, 0u, 0u, 0u) ||
+                        !check_pixel(out, TEST_WIDTH, TEST_WIDTH - 1u,
+                                     TEST_HEIGHT - 1u, TEST_WIDTH - 1u,
+                                     TEST_HEIGHT - 1u)) {
+                        fprintf(stderr,
+                                "animated default-image stream failed\n");
+                        ok = 0;
+                    }
+                    qwpng_stream_session_close(session);
+                    session = NULL;
                 }
                 free(bad);
             }
+        }
+    }
+
+    /* Independent APNG fixture (two-frame-rgba.apng): the 2x2 default image
+     * is carried by IDAT and fcTL/fdAT chunks follow it.  Streaming decodes
+     * the default image, skips the post-IDAT animation chunks after CRC
+     * validation, and supports cancel + retry and budget rejection. */
+    {
+        static const uint8_t expected[16] = {
+            255u, 0u, 0u, 255u, 255u, 0u, 0u, 255u,
+            255u, 0u, 0u, 255u, 255u, 0u, 0u, 255u
+        };
+        size_t fixture_size = 0u;
+        uint8_t *fixture = read_stream_fixture("apng/two-frame-rgba.apng",
+                                               &fixture_size);
+        if (fixture == NULL) {
+            fprintf(stderr, "apng stream fixture missing\n");
+            ok = 0;
+        } else {
+            MemoryReader ar;
+            QwPngStreamSession *as = NULL;
+            QwPngStreamProbe probe;
+            memset(&ar, 0, sizeof(ar));
+            ar.data = fixture;
+            ar.size = fixture_size;
+            options_init(&opts, &ar, fixture_size);
+            memset(&probe, 0, sizeof(probe));
+            if (qwpng_stream_probe(&opts, &probe) != QW_STATUS_OK ||
+                probe.animated != 1u || probe.width != 2u ||
+                probe.height != 2u ||
+                qwpng_stream_session_create(&opts, &as) != QW_STATUS_OK ||
+                as == NULL) {
+                fprintf(stderr, "apng stream fixture open failed\n");
+                ok = 0;
+            }
+            if (as != NULL) {
+                size_t full_bytes = 16u;
+                opts.x = 0u;
+                opts.y = 0u;
+                opts.width = 2u;
+                opts.height = 2u;
+                opts.out_width = 2u;
+                opts.out_height = 2u;
+                opts.sampling = 1u;
+                opts.cancel = mem_cancel;
+                opts.cancel_user = &ar;
+                ar.cancel = 1;
+                memset(out, 0, full_bytes);
+                if (qwpng_stream_session_decode(as, &opts, out, full_bytes,
+                                                &stats) !=
+                    QW_STATUS_ERR_CANCELLED) {
+                    fprintf(stderr, "apng default-image cancel not observed\n");
+                    ok = 0;
+                }
+                /* Retry on the same session after clearing the cancel. */
+                ar.cancel = 0;
+                opts.cancel = NULL;
+                opts.cancel_user = NULL;
+                memset(out, 0, full_bytes);
+                memset(&stats, 0, sizeof(stats));
+                if (qwpng_stream_session_decode(as, &opts, out, full_bytes,
+                                                &stats) != QW_STATUS_OK ||
+                    memcmp(out, expected, sizeof(expected)) != 0) {
+                    fprintf(stderr,
+                            "apng default-image retry/stream mismatch\n");
+                    ok = 0;
+                }
+                /* Working budget below the required set is rejected. */
+                opts.max_working_bytes = 16u;
+                if (qwpng_stream_session_decode(as, &opts, out, full_bytes,
+                                                &stats) !=
+                    QW_STATUS_ERR_RESOURCE_LIMIT) {
+                    fprintf(stderr,
+                            "apng default-image budget not rejected\n");
+                    ok = 0;
+                }
+                qwpng_stream_session_close(as);
+            }
+            free(fixture);
         }
     }
 
@@ -605,6 +829,134 @@ int main(void)
             ok = 0;
         }
         png[zlib_size / 2u + 200u] ^= 1u;
+    }
+
+    /* A failed read-ahead fill must not leave its partial bytes visible under
+     * the previous cache offset.  The same session's retry must perform real
+     * I/O and report IO again, not a stale-buffer FORMAT; a fresh session and
+     * an OK with positive short progress must still decode normally. */
+    {
+        FaultReader fr;
+        QwPngStreamSession *fsession = NULL;
+        const size_t full_bytes =
+            (size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * 4u;
+        size_t calls_after_first;
+
+        memset(&fr, 0, sizeof(fr));
+        fr.data = png;
+        fr.size = png_size;
+        fr.cutoff = (uint64_t)256u * 1024u + 4096u;
+        fr.fail = 1;
+        fault_options_init(&opts, &fr, png_size);
+        if (qwpng_stream_session_create(&opts, &fsession) != QW_STATUS_OK ||
+            fsession == NULL) {
+            fprintf(stderr, "failed-fill: session create failed\n");
+            ok = 0;
+        }
+        if (fsession != NULL) {
+            opts.x = 0u;
+            opts.y = 0u;
+            opts.width = TEST_WIDTH;
+            opts.height = TEST_HEIGHT;
+            opts.out_width = TEST_WIDTH;
+            opts.out_height = TEST_HEIGHT;
+            opts.sampling = 1u;
+            memset(out, 0, full_bytes);
+            memset(&stats, 0, sizeof(stats));
+            if (qwpng_stream_session_decode(fsession, &opts, out, full_bytes,
+                                            &stats) != QW_STATUS_ERR_IO ||
+                fr.failed_calls != 1u) {
+                fprintf(stderr, "failed-fill: first decode not IO "
+                                "(failed_calls=%zu)\n",
+                        fr.failed_calls);
+                ok = 0;
+            }
+            calls_after_first = fr.calls;
+            memset(out, 0, full_bytes);
+            memset(&stats, 0, sizeof(stats));
+            if (qwpng_stream_session_decode(fsession, &opts, out, full_bytes,
+                                            &stats) != QW_STATUS_ERR_IO ||
+                fr.calls <= calls_after_first || fr.failed_calls != 2u) {
+                fprintf(stderr, "failed-fill: same-session retry not a real "
+                                "IO (calls=%zu failed=%zu)\n",
+                        fr.calls, fr.failed_calls);
+                ok = 0;
+            }
+            qwpng_stream_session_close(fsession);
+            fsession = NULL;
+        }
+
+        /* Clear the I/O fault: a new session must decode the whole image. */
+        fr.fail = 0;
+        fr.ok_short_once = 0;
+        fr.calls = 0u;
+        fr.served = 0u;
+        fr.failed_calls = 0u;
+        fault_options_init(&opts, &fr, png_size);
+        if (qwpng_stream_session_create(&opts, &fsession) != QW_STATUS_OK ||
+            fsession == NULL) {
+            fprintf(stderr, "failed-fill: fresh session create failed\n");
+            ok = 0;
+        }
+        if (fsession != NULL) {
+            opts.x = 0u;
+            opts.y = 0u;
+            opts.width = TEST_WIDTH;
+            opts.height = TEST_HEIGHT;
+            opts.out_width = TEST_WIDTH;
+            opts.out_height = TEST_HEIGHT;
+            opts.sampling = 1u;
+            memset(out, 0, full_bytes);
+            memset(&stats, 0, sizeof(stats));
+            if (qwpng_stream_session_decode(fsession, &opts, out, full_bytes,
+                                            &stats) != QW_STATUS_OK ||
+                !check_pixel(out, TEST_WIDTH, 0u, 0u, 0u, 0u) ||
+                !check_pixel(out, TEST_WIDTH, 17u, 100u, 17u, 100u) ||
+                !check_pixel(out, TEST_WIDTH, TEST_WIDTH - 1u,
+                             TEST_HEIGHT - 1u, TEST_WIDTH - 1u,
+                             TEST_HEIGHT - 1u)) {
+                fprintf(stderr, "failed-fill: fresh session decode failed\n");
+                ok = 0;
+            }
+            qwpng_stream_session_close(fsession);
+            fsession = NULL;
+        }
+
+        /* A reader that reports short progress as OK must still be retried
+         * internally by pngs_io_fill until the full request is satisfied. */
+        fr.ok_short_once = 1;
+        fr.ok_short_hits = 0u;
+        fr.calls = 0u;
+        fr.served = 0u;
+        fault_options_init(&opts, &fr, png_size);
+        if (qwpng_stream_session_create(&opts, &fsession) != QW_STATUS_OK ||
+            fsession == NULL) {
+            fprintf(stderr, "failed-fill: OK-short session create failed\n");
+            ok = 0;
+        }
+        if (fsession != NULL) {
+            opts.x = 0u;
+            opts.y = 0u;
+            opts.width = TEST_WIDTH;
+            opts.height = TEST_HEIGHT;
+            opts.out_width = TEST_WIDTH;
+            opts.out_height = TEST_HEIGHT;
+            opts.sampling = 1u;
+            memset(out, 0, full_bytes);
+            memset(&stats, 0, sizeof(stats));
+            if (qwpng_stream_session_decode(fsession, &opts, out, full_bytes,
+                                            &stats) != QW_STATUS_OK ||
+                fr.ok_short_hits != 1u ||
+                !check_pixel(out, TEST_WIDTH, 0u, 0u, 0u, 0u) ||
+                !check_pixel(out, TEST_WIDTH, TEST_WIDTH - 1u,
+                             TEST_HEIGHT - 1u, TEST_WIDTH - 1u,
+                             TEST_HEIGHT - 1u)) {
+                fprintf(stderr, "failed-fill: OK-short retry failed\n");
+                ok = 0;
+            }
+            qwpng_stream_session_close(fsession);
+            fsession = NULL;
+        }
     }
 
     free(out);
