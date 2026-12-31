@@ -796,6 +796,318 @@ cleanup:
     return status;
 }
 
+static int png_output_format16(const PngInfo *info,
+                               QwPngPixel16Format *out_format,
+                               size_t *out_channels)
+{
+    switch (info->color_type) {
+    case 0u:
+        *out_format = info->have_transparency ? QW_PNG_PIXEL_RGBA64
+                                              : QW_PNG_PIXEL_GRAY16;
+        *out_channels = info->have_transparency ? 4u : 1u;
+        return 1;
+    case 2u:
+        *out_format = info->have_transparency ? QW_PNG_PIXEL_RGBA64
+                                              : QW_PNG_PIXEL_RGB48;
+        *out_channels = info->have_transparency ? 4u : 3u;
+        return 1;
+    case 4u:
+        *out_format = QW_PNG_PIXEL_GRAY_ALPHA32;
+        *out_channels = 2u;
+        return 1;
+    case 6u:
+        *out_format = QW_PNG_PIXEL_RGBA64;
+        *out_channels = 4u;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static QwStatus png_layout16(const PngInfo *info, const PngLimits *limits,
+                             size_t *out_raw_size, size_t *out_count,
+                             size_t *out_channels,
+                             QwPngPixel16Format *out_format)
+{
+    size_t source_channels = png_channels(info->color_type);
+    size_t pixel_count;
+    size_t output_count;
+    size_t output_bytes;
+    size_t raw_size = 0u;
+    size_t channels;
+    QwPngPixel16Format format;
+    unsigned pass_count = info->interlace ? 7u : 1u;
+    unsigned pass;
+
+    if (info->bit_depth != 16u) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+    if (info->width > limits->max_width || info->height > limits->max_height) {
+        return QW_STATUS_ERR_RESOURCE_LIMIT;
+    }
+    pixel_count = (size_t)info->width * (size_t)info->height;
+    if (pixel_count > limits->max_pixels) {
+        return QW_STATUS_ERR_RESOURCE_LIMIT;
+    }
+    if (!png_output_format16(info, &format, &channels)) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+    if (pixel_count > SIZE_MAX / channels) {
+        return QW_STATUS_ERR_RESOURCE_LIMIT;
+    }
+    output_count = pixel_count * channels;
+    if (output_count > SIZE_MAX / sizeof(uint16_t)) {
+        return QW_STATUS_ERR_RESOURCE_LIMIT;
+    }
+    output_bytes = output_count * sizeof(uint16_t);
+    if (output_bytes > limits->max_decoded_bytes) {
+        return QW_STATUS_ERR_RESOURCE_LIMIT;
+    }
+    for (pass = 0u; pass < pass_count; ++pass) {
+        uint32_t start_x, start_y, step_x, step_y;
+        size_t pass_width, pass_height, row_bits, row_bytes, pass_size;
+        if (!png_pass_geometry(info, pass, &start_x, &start_y, &step_x,
+                               &step_y, &pass_width, &pass_height) ||
+            source_channels == 0u) {
+            return QW_STATUS_ERR_FORMAT;
+        }
+        (void)start_x;
+        (void)start_y;
+        (void)step_x;
+        (void)step_y;
+        if (pass_width == 0u || pass_height == 0u) {
+            continue;
+        }
+        if (pass_width > SIZE_MAX / (source_channels * info->bit_depth)) {
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
+        }
+        row_bits = pass_width * source_channels * info->bit_depth;
+        row_bytes = row_bits / 8u + (row_bits % 8u != 0u ? 1u : 0u);
+        if (row_bytes == SIZE_MAX ||
+            row_bytes + 1u > SIZE_MAX / pass_height) {
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
+        }
+        pass_size = (row_bytes + 1u) * pass_height;
+        if (raw_size > SIZE_MAX - pass_size) {
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
+        }
+        raw_size += pass_size;
+    }
+    if (raw_size > limits->max_inflated_bytes || raw_size == 0u) {
+        return QW_STATUS_ERR_RESOURCE_LIMIT;
+    }
+    *out_raw_size = raw_size;
+    *out_count = output_count;
+    *out_channels = channels;
+    *out_format = format;
+    return QW_STATUS_OK;
+}
+
+static int png_decode16_pixel(const PngInfo *info, const uint32_t samples[4],
+                              size_t out_channels, uint16_t *target)
+{
+    uint16_t red = 0u;
+    uint16_t green = 0u;
+    uint16_t blue = 0u;
+    uint16_t alpha = 65535u;
+
+    switch (info->color_type) {
+    case 0u: {
+        uint16_t value = (uint16_t)samples[0];
+        if (info->have_transparency &&
+            samples[0] == (uint32_t)info->transparent_gray) {
+            alpha = 0u;
+        }
+        if (out_channels == 1u) {
+            target[0] = value;
+            return 1;
+        }
+        red = green = blue = value;
+        break;
+    }
+    case 2u:
+        red = (uint16_t)samples[0];
+        green = (uint16_t)samples[1];
+        blue = (uint16_t)samples[2];
+        if (info->have_transparency &&
+            samples[0] == (uint32_t)info->transparent_rgb[0] &&
+            samples[1] == (uint32_t)info->transparent_rgb[1] &&
+            samples[2] == (uint32_t)info->transparent_rgb[2]) {
+            alpha = 0u;
+        }
+        break;
+    case 4u:
+        red = green = blue = (uint16_t)samples[0];
+        alpha = (uint16_t)samples[1];
+        break;
+    case 6u:
+        red = (uint16_t)samples[0];
+        green = (uint16_t)samples[1];
+        blue = (uint16_t)samples[2];
+        alpha = (uint16_t)samples[3];
+        break;
+    default:
+        return 0;
+    }
+    if (out_channels == 2u) {
+        target[0] = red;
+        target[1] = alpha;
+        return 1;
+    }
+    if (out_channels == 3u) {
+        target[0] = red;
+        target[1] = green;
+        target[2] = blue;
+        return 1;
+    }
+    target[0] = red;
+    target[1] = green;
+    target[2] = blue;
+    target[3] = alpha;
+    return 1;
+}
+
+static int png_decode16_pass(const PngInfo *info, unsigned pass, uint8_t *raw,
+                             size_t raw_size, size_t *raw_position,
+                             size_t source_channels, size_t out_channels,
+                             uint16_t *samples)
+{
+    uint32_t start_x, start_y, step_x, step_y;
+    size_t pass_width, pass_height, row_bits, bytes_per_pixel, row_bytes;
+    size_t row_span;
+    size_t row;
+
+    if (!png_pass_geometry(info, pass, &start_x, &start_y, &step_x, &step_y,
+                           &pass_width, &pass_height)) {
+        return 0;
+    }
+    if (pass_width == 0u || pass_height == 0u) {
+        return 1;
+    }
+    row_bits = pass_width * source_channels * info->bit_depth;
+    row_bytes = row_bits / 8u + (row_bits % 8u != 0u ? 1u : 0u);
+    bytes_per_pixel = (source_channels * info->bit_depth + 7u) / 8u;
+    row_span = row_bytes + 1u;
+    if (*raw_position > raw_size ||
+        pass_height > (raw_size - *raw_position) / row_span) {
+        return 0;
+    }
+    for (row = 0u; row < pass_height; ++row) {
+        uint8_t *row_start = raw + *raw_position;
+        uint8_t filter = row_start[0];
+        uint8_t *current = row_start + 1u;
+        uint8_t *previous = row > 0u ? raw + *raw_position - row_span + 1u
+                                     : NULL;
+        size_t column;
+        if (!png_unfilter_row(current, previous, row_bytes, bytes_per_pixel,
+                              filter)) {
+            return 0;
+        }
+        for (column = 0u; column < pass_width; ++column) {
+            uint32_t pixel_samples[4] = {0u, 0u, 0u, 0u};
+            size_t channel;
+            size_t target_x = (size_t)start_x + column * (size_t)step_x;
+            size_t target_y = (size_t)start_y + row * (size_t)step_y;
+            size_t pixel_index = target_y * (size_t)info->width + target_x;
+            for (channel = 0u; channel < source_channels; ++channel) {
+                pixel_samples[channel] = png_sample_at(
+                    current, column, info->bit_depth, source_channels,
+                    channel);
+            }
+            if (!png_decode16_pixel(info, pixel_samples, out_channels,
+                                    samples + pixel_index * out_channels)) {
+                return 0;
+            }
+        }
+        *raw_position += row_span;
+    }
+    return 1;
+}
+
+static QwStatus png_decode16_impl(const uint8_t *data, size_t size,
+                                  QwPngImage16 *out_image,
+                                  const QwPngDecodeLimits *limits)
+{
+    PngInfo info;
+    PngLimits effective;
+    QwStatus status;
+    size_t raw_size = 0u;
+    size_t output_count = 0u;
+    size_t out_channels = 0u;
+    QwPngPixel16Format format = QW_PNG_PIXEL_GRAY16;
+    size_t source_channels;
+    size_t raw_position = 0u;
+    unsigned passes;
+    unsigned pass;
+    uint8_t *idat = NULL;
+    uint8_t *raw = NULL;
+    uint16_t *samples = NULL;
+
+    if (out_image == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(out_image, 0, sizeof(*out_image));
+    if (data == NULL || size == 0u) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    status = png_resolve_limits(limits, &effective);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    status = png_parse_chunks(data, size, &info);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    status = png_layout16(&info, &effective, &raw_size, &output_count,
+                          &out_channels, &format);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    source_channels = png_channels(info.color_type);
+    idat = (uint8_t *)malloc(info.idat_size);
+    raw = (uint8_t *)malloc(raw_size);
+    samples = (uint16_t *)malloc(output_count * sizeof(uint16_t));
+    if (idat == NULL || raw == NULL || samples == NULL) {
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        goto cleanup;
+    }
+    if (!png_copy_idat(data, size, idat, info.idat_size)) {
+        status = QW_STATUS_ERR_FORMAT;
+        goto cleanup;
+    }
+    if (qwdeflate_inflate_zlib(idat, info.idat_size, raw, raw_size) !=
+        QW_STATUS_OK) {
+        status = QW_STATUS_ERR_FORMAT;
+        goto cleanup;
+    }
+    passes = info.interlace ? 7u : 1u;
+    for (pass = 0u; pass < passes; ++pass) {
+        if (!png_decode16_pass(&info, pass, raw, raw_size, &raw_position,
+                               source_channels, out_channels, samples)) {
+            status = QW_STATUS_ERR_FORMAT;
+            goto cleanup;
+        }
+    }
+    if (raw_position != raw_size) {
+        status = QW_STATUS_ERR_FORMAT;
+        goto cleanup;
+    }
+    out_image->samples = samples;
+    out_image->count = output_count;
+    out_image->stride = (size_t)info.width * out_channels;
+    out_image->width = info.width;
+    out_image->height = info.height;
+    out_image->format = format;
+    samples = NULL;
+    status = QW_STATUS_OK;
+
+cleanup:
+    free(idat);
+    free(raw);
+    free(samples);
+    return status;
+}
+
 QwStatus qwpng_decode(const uint8_t *data, size_t size, QwPngImage *out_image)
 {
     return png_decode_impl(data, size, out_image, NULL);
@@ -806,6 +1118,19 @@ QwStatus qwpng_decode_ex(const uint8_t *data, size_t size,
                          const QwPngDecodeLimits *limits)
 {
     return png_decode_impl(data, size, out_image, limits);
+}
+
+QwStatus qwpng_decode16(const uint8_t *data, size_t size,
+                        QwPngImage16 *out_image)
+{
+    return png_decode16_impl(data, size, out_image, NULL);
+}
+
+QwStatus qwpng_decode16_ex(const uint8_t *data, size_t size,
+                           QwPngImage16 *out_image,
+                           const QwPngDecodeLimits *limits)
+{
+    return png_decode16_impl(data, size, out_image, limits);
 }
 
 QwStatus qwpng_decode_rgb8(const uint8_t *data, size_t size,
@@ -883,5 +1208,14 @@ void qwpng_image_release(QwPngImage *image)
         return;
     }
     free(image->pixels);
+    memset(image, 0, sizeof(*image));
+}
+
+void qwpng_image16_release(QwPngImage16 *image)
+{
+    if (image == NULL) {
+        return;
+    }
+    free(image->samples);
     memset(image, 0, sizeof(*image));
 }

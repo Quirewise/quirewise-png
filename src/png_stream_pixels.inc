@@ -175,12 +175,161 @@ static int pngs_rational_source(const PngStream *ps, int64_t scaled,
     return 1;
 }
 
+static int pngs_select_pass(PngStream *ps, uint32_t start_pass)
+{
+    uint32_t limit = ps->info.interlace ? 7u : 1u;
+    uint32_t pass = start_pass;
+    while (pass < limit) {
+        PngPassGeom g;
+        if (!pngs_pass_geometry(&ps->info, pass, &g)) {
+            return -1;
+        }
+        if (g.width != 0u && g.height != 0u) {
+            ps->pass = pass;
+            ps->pass_geom = g;
+            ps->pass_rows_seen = 0u;
+            ps->row_bytes = g.row_bytes;
+            ps->row_span = g.row_span;
+            ps->next_out_y = 0u;
+            return 1;
+        }
+        pass++;
+    }
+    ps->all_done = 1;
+    return 0;
+}
+
+static int pngs_advance_pass(PngStream *ps)
+{
+    if (!ps->info.interlace) {
+        ps->all_done = 1;
+        return 1;
+    }
+    if (ps->pass + 1u >= 7u) {
+        ps->all_done = 1;
+        return 1;
+    }
+    memset(ps->row_prev, 0, ps->session->row_bytes);
+    return pngs_select_pass(ps, ps->pass + 1u) >= 0;
+}
+
+static int pngs_pass_column_for_x(const PngStream *ps, uint32_t sx,
+                                  uint32_t *out_column)
+{
+    uint32_t delta;
+    if (sx < ps->pass_geom.start_x) {
+        return 0;
+    }
+    delta = sx - ps->pass_geom.start_x;
+    if (delta % ps->pass_geom.step_x != 0u) {
+        return 0;
+    }
+    delta /= ps->pass_geom.step_x;
+    if (delta >= ps->pass_geom.width) {
+        return 0;
+    }
+    *out_column = delta;
+    return 1;
+}
+
+/* Write only the pixels owned by the current Adam7 pass row.  Every source
+ * pixel belongs to exactly one pass, so each output pixel is filled once
+ * across the complete seven-pass scan; pixels outside a sampling-2 scaled
+ * extent stay pre-zeroed. */
+static QwStatus pngs_emit_interlaced_row(PngStream *ps, uint32_t source_y)
+{
+    const PngStreamInfo *info = &ps->info;
+    const QwPngStreamOptions *options = ps->options;
+    uint32_t oy = ps->next_out_y;
+
+    if (ps->sampling == 2u) {
+        while (oy < ps->out_height) {
+            int64_t scaled_y = options->scale_origin_y + (int64_t)oy;
+            uint32_t mapped_y, ox;
+            uint8_t *out_row;
+            if (scaled_y < 0 || (uint64_t)scaled_y >= ps->scaled_height) {
+                oy++;
+                continue;
+            }
+            if (!pngs_rational_source(ps, scaled_y, options->height,
+                                      ps->scaled_height, &mapped_y)) {
+                return QW_STATUS_ERR_INTERNAL;
+            }
+            if (mapped_y < source_y) {
+                oy++;
+                continue;
+            }
+            if (mapped_y != source_y) {
+                break;
+            }
+            out_row = ps->out + (size_t)oy * ps->out_width * 4u;
+            for (ox = 0u; ox < ps->out_width; ++ox) {
+                int64_t scaled_x = options->scale_origin_x + (int64_t)ox;
+                uint32_t sx, column;
+                if (scaled_x < 0 ||
+                    (uint64_t)scaled_x >= ps->scaled_width) {
+                    continue;
+                }
+                if (!pngs_rational_source(ps, scaled_x, options->width,
+                                          ps->scaled_width, &sx)) {
+                    return QW_STATUS_ERR_INTERNAL;
+                }
+                if (!pngs_pass_column_for_x(ps, sx, &column)) {
+                    continue;
+                }
+                if (!pngs_pixel_rgba(info, ps->row_cur, column,
+                                     out_row + (size_t)ox * 4u)) {
+                    return QW_STATUS_ERR_FORMAT;
+                }
+                ps->output_pixels++;
+            }
+            oy++;
+        }
+        ps->next_out_y = oy;
+    } else if (source_y >= options->y &&
+               source_y < options->y + options->height) {
+        while (oy < ps->out_height) {
+            uint32_t mapped_y = pngs_window_index(
+                oy, options->height, ps->out_height, options->y);
+            uint8_t *out_row;
+            uint32_t ox;
+            if (mapped_y < source_y) {
+                oy++;
+                continue;
+            }
+            if (mapped_y != source_y) {
+                break;
+            }
+            out_row = ps->out + (size_t)oy * ps->out_width * 4u;
+            for (ox = 0u; ox < ps->out_width; ++ox) {
+                uint32_t sx = pngs_window_index(
+                    ox, options->width, ps->out_width, options->x);
+                uint32_t column;
+                if (!pngs_pass_column_for_x(ps, sx, &column)) {
+                    continue;
+                }
+                if (!pngs_pixel_rgba(info, ps->row_cur, column,
+                                     out_row + (size_t)ox * 4u)) {
+                    return QW_STATUS_ERR_FORMAT;
+                }
+                ps->output_pixels++;
+            }
+            oy++;
+        }
+        ps->next_out_y = oy;
+    }
+    return QW_STATUS_OK;
+}
+
 static QwStatus pngs_emit_row(PngStream *ps)
 {
     const PngStreamInfo *info = &ps->info;
     const QwPngStreamOptions *options = ps->options;
     uint8_t filter = ps->row_raw[0];
-    uint32_t source_y = ps->rows_seen;
+    uint32_t source_y = ps->info.interlace
+                            ? ps->pass_geom.start_y +
+                                  ps->pass_rows_seen * ps->pass_geom.step_y
+                            : ps->rows_seen;
 
     if (pngs_cancelled(ps)) {
         return QW_STATUS_ERR_CANCELLED;
@@ -190,7 +339,12 @@ static QwStatus pngs_emit_row(PngStream *ps)
                        ps->bytes_per_pixel, filter)) {
         return QW_STATUS_ERR_FORMAT;
     }
-    if (ps->sampling == 2u) {
+    if (ps->info.interlace) {
+        QwStatus ist = pngs_emit_interlaced_row(ps, source_y);
+        if (ist != QW_STATUS_OK) {
+            return ist;
+        }
+    } else if (ps->sampling == 2u) {
         while (ps->next_out_y < ps->out_height) {
             int64_t scaled_y = options->scale_origin_y +
                                (int64_t)ps->next_out_y;
@@ -275,8 +429,20 @@ static QwStatus pngs_emit_row(PngStream *ps)
         ps->row_cur = swap;
     }
     ps->rows_seen++;
-    if (ps->rows_seen > info->height) {
-        return QW_STATUS_ERR_FORMAT;
+    if (ps->info.interlace) {
+        ps->pass_rows_seen++;
+        ps->source_pixels_done += ps->pass_geom.width;
+        if (ps->pass_rows_seen >= ps->pass_geom.height &&
+            !pngs_advance_pass(ps)) {
+            return QW_STATUS_ERR_FORMAT;
+        }
+    } else {
+        if (ps->rows_seen > info->height) {
+            return QW_STATUS_ERR_FORMAT;
+        }
+        if (ps->rows_seen == info->height) {
+            ps->all_done = 1;
+        }
     }
     return QW_STATUS_OK;
 }
@@ -289,6 +455,9 @@ static QwStatus pngs_zwrite(void *user, const uint8_t *data, size_t size)
     while (size > 0u) {
         size_t want = ps->row_span - ps->row_got;
         QwStatus status;
+        if (ps->all_done) {
+            return QW_STATUS_ERR_FORMAT;
+        }
         if (want > size) {
             want = size;
         }
@@ -298,7 +467,8 @@ static QwStatus pngs_zwrite(void *user, const uint8_t *data, size_t size)
         size -= want;
         if (ps->row_got == ps->row_span) {
             ps->row_got = 0u;
-            if (ps->rows_seen >= ps->info.height) {
+            if (!ps->info.interlace &&
+                ps->rows_seen >= ps->info.height) {
                 return QW_STATUS_ERR_FORMAT;
             }
             status = pngs_emit_row(ps);
@@ -396,6 +566,10 @@ static QwStatus pngs_zread(void *user, uint8_t *dst, size_t capacity,
 static int pngs_stop_cb(void *user)
 {
     PngStream *ps = (PngStream *)user;
+    /* Adam7 needs every pass to complete any region; never early-stop. */
+    if (ps->info.interlace) {
+        return 0;
+    }
     return ps->next_out_y >= ps->out_height;
 }
 
@@ -403,6 +577,9 @@ static QwStatus pngs_checkpoint_cb(void *user,
                                    const QwDeflateResumeState *state)
 {
     PngStream *ps = (PngStream *)user;
+    if (ps->info.interlace) {
+        return QW_STATUS_OK;
+    }
     pngs_store_checkpoint(ps, state);
     return QW_STATUS_OK;
 }
@@ -511,16 +688,6 @@ QwStatus qwpng_stream_session_create(const QwPngStreamOptions *options,
         free(s);
         return status;
     }
-    if (s->info.animated) {
-        free(buffer);
-        free(s);
-        return QW_STATUS_ERR_UNSUPPORTED;
-    }
-    if (s->info.interlace != 0u) {
-        free(buffer);
-        free(s);
-        return QW_STATUS_ERR_UNSUPPORTED;
-    }
     /* Header parsing stays within the 256 KiB open budget; once opened the
      * session uses the full read-ahead buffer for sequential scans. */
     s->io.cap = PNGS_READ_BUFFER;
@@ -544,6 +711,16 @@ QwStatus qwpng_stream_session_create(const QwPngStreamOptions *options,
     s->bytes_per_pixel = (channels * s->info.bit_depth + 7u) / 8u;
     if (s->bytes_per_pixel == 0u) {
         s->bytes_per_pixel = 1u;
+    }
+    {
+        uint64_t total_rows = 0u, total_bytes = 0u;
+        if (!pngs_total_layout(&s->info, &total_rows, &total_bytes)) {
+            free(buffer);
+            free(s);
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
+        }
+        s->total_rows = total_rows;
+        s->total_inflated_bytes = total_bytes;
     }
     *out_session = s;
     return QW_STATUS_OK;
@@ -656,6 +833,13 @@ QwStatus qwpng_stream_session_plan(const QwPngStreamSession *session,
         first_row = options->y;
         last_row = options->y + options->height - 1u;
     }
+    if (session->info.interlace) {
+        /* Every Adam7 region scans all seven pass sequences; no checkpoint can
+         * skip a pass because any window can receive pixels from every pass. */
+        if (out_cold_rows != NULL) *out_cold_rows = session->total_rows;
+        if (out_warm_rows != NULL) *out_warm_rows = session->total_rows;
+        return QW_STATUS_OK;
+    }
     end_row = (uint64_t)last_row + 1u;
     cold = end_row;
     cp = pngs_find_checkpoint((QwPngStreamSession *)session,
@@ -691,6 +875,7 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
     uint64_t start_req, start_read;
     QwStatus status;
     int has_rows = 1;
+    size_t max_row_bytes, max_row_span;
 
     pngs_reset_stats(out_stats);
     if (session == NULL || options == NULL || out_rgba == NULL) {
@@ -729,6 +914,12 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
     ps.bytes_per_pixel = session->bytes_per_pixel;
     ps.rows_seen = 0u;
     ps.next_out_y = 0u;
+    ps.interlace = ps.info.interlace;
+    ps.pass_count = ps.info.interlace ? 7u : 1u;
+    ps.all_done = 0;
+    ps.source_pixels_done = 0u;
+    max_row_bytes = session->row_bytes;
+    max_row_span = session->row_span;
 
     if (options->x > UINT32_MAX - options->width ||
         options->y > UINT32_MAX - options->height) {
@@ -794,6 +985,13 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
         target_start_output =
             (uint64_t)options->y * (uint64_t)ps.row_span;
     }
+    if (ps.info.interlace) {
+        /* A single checkpointed row stream cannot represent seven independent
+         * pass row sequences; scan the complete DEFLATE stream with constant
+         * memory for every Adam7 request and keep stats honest. */
+        resume_first_row = 0u;
+        target_start_output = 0u;
+    }
 
     /* Pick a reusable checkpoint and restore stream state from it. */
     io = &session->io;
@@ -802,7 +1000,7 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
     io->cancel = options->cancel;
     io->cancel_user = options->cancel_user;
     ps.resume_first_row = 0u;
-    if (has_rows) {
+    if (has_rows && !ps.info.interlace) {
         start = pngs_find_checkpoint(session, target_start_output);
     }
     if (start != NULL) {
@@ -818,9 +1016,9 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
         memset(&resume, 0, sizeof(resume));
     }
 
-    row_raw = (uint8_t *)malloc(ps.row_span);
-    row_prev = (uint8_t *)calloc(ps.row_bytes, 1u);
-    row_cur = (uint8_t *)malloc(ps.row_bytes);
+    row_raw = (uint8_t *)malloc(max_row_span);
+    row_prev = (uint8_t *)calloc(max_row_bytes, 1u);
+    row_cur = (uint8_t *)malloc(max_row_bytes);
     if (row_raw == NULL || row_prev == NULL || row_cur == NULL) {
         status = QW_STATUS_ERR_OUT_OF_MEMORY;
         goto cleanup;
@@ -830,8 +1028,15 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
     ps.row_cur = row_cur;
     if (start != NULL) {
         const uint8_t *body = (const uint8_t *)(start + 1);
-        memcpy(ps.row_prev, body, ps.row_bytes);
-        memcpy(ps.row_raw, body + ps.row_bytes, ps.row_span);
+        memcpy(ps.row_prev, body, max_row_bytes);
+        memcpy(ps.row_raw, body + max_row_bytes, max_row_span);
+    }
+    if (has_rows) {
+        int selected = pngs_select_pass(&ps, 0u);
+        if (selected <= 0) {
+            status = QW_STATUS_ERR_FORMAT;
+            goto cleanup;
+        }
     }
 
     if (has_rows) {
@@ -844,8 +1049,7 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
         dopts.write_user = &ps;
         dopts.cancel = options->cancel;
         dopts.cancel_user = options->cancel_user;
-        dopts.max_output_bytes =
-            (uint64_t)ps.row_span * (uint64_t)ps.info.height;
+        dopts.max_output_bytes = session->total_inflated_bytes;
         dopts.cancel_interval = 65536u;
         dopts.checkpoint = pngs_checkpoint_cb;
         dopts.checkpoint_user = &ps;
@@ -867,9 +1071,19 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
             /* Save the stop state as a checkpoint for nearby follow-ups. */
             pngs_store_checkpoint(&ps, &final_state);
         } else {
-            if (written != (uint64_t)ps.row_span * (uint64_t)ps.info.height ||
-                ps.rows_seen != ps.info.height ||
-                ps.next_out_y != ps.out_height) {
+            int complete;
+            if (written != session->total_inflated_bytes) {
+                status = QW_STATUS_ERR_FORMAT;
+                goto cleanup;
+            }
+            if (ps.info.interlace) {
+                complete = ps.all_done &&
+                           (uint64_t)ps.rows_seen == session->total_rows;
+            } else {
+                complete = ps.rows_seen == ps.info.height &&
+                           ps.next_out_y == ps.out_height;
+            }
+            if (!complete) {
                 status = QW_STATUS_ERR_FORMAT;
                 goto cleanup;
             }
@@ -908,7 +1122,9 @@ QwStatus qwpng_stream_session_decode(QwPngStreamSession *session,
                 ? ps.rows_seen - ps.resume_first_row
                 : 0u;
         out_stats->source_pixels_scanned =
-            out_stats->source_rows_scanned * (uint64_t)ps.info.width;
+            ps.info.interlace
+                ? ps.source_pixels_done
+                : out_stats->source_rows_scanned * (uint64_t)ps.info.width;
         out_stats->output_pixels = ps.output_pixels;
         out_stats->output_bytes = out_bytes;
         out_stats->peak_work_bytes = ps.peak_work;
